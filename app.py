@@ -4,6 +4,7 @@ Lancement :  streamlit run app.py
 """
 from __future__ import annotations
 
+import hmac
 from pathlib import Path
 
 import pandas as pd
@@ -16,18 +17,30 @@ import sheets
 
 st.set_page_config(page_title="Suivi salariés CDD", page_icon="📋", layout="wide")
 
+# --------------------------------------------------------------------------- mot de passe
+if config.APP_PASSWORD and not st.session_state.get("connecte"):
+    st.title("📋 Suivi salariés CDD")
+    mdp = st.text_input("Mot de passe", type="password")
+    if mdp:
+        if hmac.compare_digest(mdp.encode(), config.APP_PASSWORD.encode()):
+            st.session_state["connecte"] = True
+            st.rerun()
+        st.error("Mot de passe incorrect.")
+    st.stop()
+
 # --------------------------------------------------------------------------- connexion
 if not config.SHEET:
-    st.error("Renseignez SHEET_URL_OU_ID dans le fichier .env (voir LISEZMOI.md).")
+    st.error("Renseignez SHEET_URL_OU_ID dans le fichier .env ou dans les secrets (voir LISEZMOI.md).")
     st.stop()
-if not Path(config.CREDENTIALS_FILE).exists():
-    st.error(f"Fichier d'identifiants Google introuvable : {config.CREDENTIALS_FILE} (voir LISEZMOI.md).")
+if config.GOOGLE_INFO is None and not Path(config.CREDENTIALS_FILE).exists():
+    st.error(f"Identifiants Google introuvables : {config.CREDENTIALS_FILE} ou section [gcp_service_account] "
+             "des secrets (voir LISEZMOI.md).")
     st.stop()
 
 
 @st.cache_resource(show_spinner="Connexion à Google Sheets…")
 def get_classeur() -> sheets.Classeur:
-    return sheets.Classeur.connecter(config.SHEET, config.CREDENTIALS_FILE)
+    return sheets.Classeur.connecter(config.SHEET, config.GOOGLE_INFO or config.CREDENTIALS_FILE)
 
 
 @st.cache_data(ttl=60, show_spinner="Lecture du Google Sheet…")

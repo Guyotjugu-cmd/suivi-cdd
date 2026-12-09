@@ -6,6 +6,7 @@ Les noms de colonnes ci-dessous doivent correspondre aux en-têtes de votre Goog
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -26,14 +27,43 @@ def _charger_env(chemin: Path) -> None:
 
 _charger_env(RACINE / ".env")
 
+
+def _secrets() -> dict:
+    """Secrets Streamlit (st.secrets), utilisés quand l'application est hébergée en ligne
+    (Streamlit Community Cloud). Renvoie {} si aucun secret n'est configuré."""
+    try:
+        import streamlit as st
+
+        return {k: st.secrets[k] for k in st.secrets}
+    except Exception:  # noqa: BLE001 - pas de fichier secrets : on reste sur .env
+        return {}
+
+
+_SECRETS = _secrets()
+
+
+def _reglage(cle: str, defaut: str = "") -> str:
+    return (os.getenv(cle) or str(_SECRETS.get(cle, "")) or defaut).strip()
+
+
 # --- Connexion -----------------------------------------------------------------
-SHEET = os.getenv("SHEET_URL_OU_ID", "").strip()
+SHEET = _reglage("SHEET_URL_OU_ID")
 
-_cred = Path(os.getenv("GOOGLE_CREDENTIALS_FILE", "credentials.json"))
+_cred = Path(_reglage("GOOGLE_CREDENTIALS_FILE", "credentials.json"))
 CREDENTIALS_FILE = str(_cred if _cred.is_absolute() else RACINE / _cred)
+# En ligne : le contenu de credentials.json est collé dans les secrets, section [gcp_service_account]
+# (ou collé tel quel entre ''' ''' dans le secret GOOGLE_CREDENTIALS_JSON, plus simple sur iPad).
+GOOGLE_INFO: dict | None = None
+if "gcp_service_account" in _SECRETS:
+    GOOGLE_INFO = dict(_SECRETS["gcp_service_account"])
+elif str(_SECRETS.get("GOOGLE_CREDENTIALS_JSON", "")).strip():
+    GOOGLE_INFO = json.loads(str(_SECRETS["GOOGLE_CREDENTIALS_JSON"]))
 
-ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
-ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5").strip()
+# Mot de passe demandé à l'ouverture (fortement conseillé quand l'application est en ligne)
+APP_PASSWORD = _reglage("APP_PASSWORD")
+
+ANTHROPIC_API_KEY = _reglage("ANTHROPIC_API_KEY")
+ANTHROPIC_MODEL = _reglage("ANTHROPIC_MODEL", "claude-sonnet-5-5")
 
 # --- Colonnes de la feuille ----------------------------------------------------
 COL_NOM = "Salarié"

@@ -211,10 +211,14 @@ class Classeur:
         self._sh = tableur
 
     @classmethod
-    def connecter(cls, cible: str, fichier_identifiants: str) -> "Classeur":
+    def connecter(cls, cible: str, identifiants: str | dict) -> "Classeur":
+        """`identifiants` : chemin de credentials.json, ou son contenu (dict, secrets en ligne)."""
         import gspread  # import tardif : inutile pour les tests
 
-        gc = gspread.service_account(filename=fichier_identifiants)
+        if isinstance(identifiants, dict):
+            gc = gspread.service_account_from_dict(identifiants)
+        else:
+            gc = gspread.service_account(filename=identifiants)
         sh = gc.open_by_url(cible) if cible.startswith("http") else gc.open_by_key(cible)
         return cls(sh)
 
