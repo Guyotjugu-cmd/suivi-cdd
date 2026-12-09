@@ -273,6 +273,32 @@ def diff(avant: pd.DataFrame, apres: pd.DataFrame, editables: list[str] | None =
     return out
 
 
+# --------------------------------------------------------------------------- nouveau mois
+MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
+        "novembre", "décembre"]
+
+
+def nom_mois_suivant(onglet: str) -> str:
+    """« BS Décembre » -> « BS Janvier », « Paie mars 2026 » -> « Paie avril 2026 »,
+    « BS Décembre 2026 » -> « BS Janvier 2027 ». Sinon « <onglet> (suite) »."""
+    import re
+
+    mots = re.split(r"(\W+)", onglet)
+    for i, mot in enumerate(mots):
+        if cle(mot) in [cle(m) for m in MOIS]:
+            n = [cle(m) for m in MOIS].index(cle(mot))
+            suivant = MOIS[(n + 1) % 12]
+            if mot.isupper():
+                suivant = suivant.upper()
+            elif mot[:1].isupper():
+                suivant = suivant.capitalize()
+            mots[i] = suivant
+            if n == 11:  # décembre -> janvier : année suivante si elle figure dans le nom
+                mots = [str(int(m) + 1) if re.fullmatch(r"(19|20)\d\d", m) else m for m in mots]
+            return "".join(mots)
+    return f"{onglet} (suite)"
+
+
 # --------------------------------------------------------------------------- Google Sheets
 class Classeur:
     def __init__(self, tableur):
@@ -361,6 +387,32 @@ class Classeur:
             if col in config.COLONNES_EDITABLES and col in idx.columns and not vide(v)
         ]
         return ligne, self.ecrire(titre, modifs)
+
+    def onglets(self) -> list[str]:
+        return [ws.title for ws in self._sh.worksheets()]
+
+    def nouveau_mois(self, source: str, nom: str, garder_salaries: bool = False) -> Rapport:
+        """Duplique l'onglet `source` sous le nom `nom` (formules et mise en forme comprises),
+        puis vide les cases de saisie de chaque tableau. Avec garder_salaries, les noms et
+        types restent : seules les autres colonnes de saisie (ACP, jours, heures) sont vidées."""
+        nom = " ".join(nom.split())
+        if not nom:
+            return Rapport(conflits=["Donnez un nom au nouvel onglet."])
+        if nom.casefold() in {o.casefold() for o in self.onglets()}:
+            return Rapport(conflits=[f"Un onglet « {nom} » existe déjà."])
+        ws = self._sh.worksheet(source)
+        nouveau = ws.duplicate(insert_sheet_index=ws.index + 1, new_sheet_name=nom)
+        garder = {config.COL_NOM, config.COL_TYPE} if garder_salaries else set()
+        data = []
+        for t in lire_feuille(nouveau):
+            for _, r in t.df.iterrows():
+                ligne = int(r["_ligne"])
+                for col in config.COLONNES_EDITABLES:
+                    if col in t.col_index and col not in garder and not vide(r[col]) and (ligne, col) not in t.formules:
+                        data.append({"range": a1(ligne, t.col_index[col] + 1), "values": [[""]]})
+        if data:
+            nouveau.batch_update(data, value_input_option="USER_ENTERED")
+        return Rapport(ecrites=len(data))
 
     def vider_ligne(self, titre: str, ligne: int, nom_attendu: str) -> Rapport:
         """'Supprime' un salarié : vide ses cellules de saisie (les formules restent)."""

@@ -124,13 +124,44 @@ def montrer_rapport(rapport: sheets.Rapport) -> None:
         st.warning(msg)
 
 
+@st.dialog("Nouveau mois")
+def fenetre_nouveau_mois(onglets: list[str], courant: str) -> None:
+    st.write("Duplique un mois existant (formules et mise en forme comprises), puis remet à zéro "
+             "les cases de saisie de chaque tableau.")
+    source = st.selectbox("Mois à dupliquer", onglets, index=onglets.index(courant))
+    nom_nouveau = st.text_input("Nom du nouvel onglet", sheets.nom_mois_suivant(source), key=f"nom_{source}")
+    mode = st.radio(
+        "Que faut-il vider ?",
+        ["Tout : salariés, types, acomptes, jours et heures",
+         "Garder les salariés et leurs types ; vider acomptes, jours et heures"],
+    )
+    st.caption("Les autres colonnes (Net versé, MSA, notes…) sont copiées telles quelles.")
+    if st.button("Créer le mois", icon=":material/add:", type="primary", width="stretch"):
+        with st.spinner("Création dans le Google Sheet…"):
+            try:
+                rapport = classeur.nouveau_mois(source, nom_nouveau, garder_salaries=mode.startswith("Garder"))
+            except Exception as err:  # noqa: BLE001
+                st.error(f"Impossible de créer l'onglet : {err}")
+                return
+        if rapport.ok:
+            st.session_state["onglet_a_ouvrir"] = " ".join(nom_nouveau.split())
+            st.session_state["version"] += 1
+            st.rerun()
+        montrer_rapport(rapport)
+
+
 # --------------------------------------------------------------------------- barre latérale
 onglets = list(dict.fromkeys(t.onglet for t in tables.values()))
 with st.sidebar:
     if C.LOGO_URL:
         st.image(C.LOGO_URL, width=170)
     st.markdown("### Suivi CDD")
-    onglet = st.selectbox("Mois (onglet)", onglets)
+    a_ouvrir = st.session_state.pop("onglet_a_ouvrir", None)
+    if a_ouvrir in onglets:
+        st.session_state["onglet"] = a_ouvrir
+    onglet = st.selectbox("Mois (onglet)", onglets, key="onglet")
+    if st.button("Nouveau mois", icon=":material/calendar_add_on:", width="stretch"):
+        fenetre_nouveau_mois(onglets, onglet)
     du_mois = {k: t for k, t in tables.items() if t.onglet == onglet}
     noms = [t.nom for t in du_mois.values()]
     nom = st.radio("Entreprise", noms)

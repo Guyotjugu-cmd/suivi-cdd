@@ -20,7 +20,7 @@ def salaries(df: pd.DataFrame) -> pd.DataFrame:
 def en_contrat(df: pd.DataFrame) -> pd.Series:
     if config.COL_CONTRAT not in df.columns:
         return pd.Series(False, index=df.index)
-    return df[config.COL_CONTRAT].map(lambda v: norm(v) == "oui")
+    return df[config.COL_CONTRAT].map(lambda v: norm(v) == "oui").astype(bool)
 
 
 def kpis(df: pd.DataFrame) -> dict:
