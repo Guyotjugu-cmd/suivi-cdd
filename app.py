@@ -108,13 +108,15 @@ def config_colonnes(colonnes: list[str], editables: list[str] | None = None, typ
         elif col == C.COL_CONTRAT:
             cfg[col] = st.column_config.TextColumn("En contrat", width="small")
         elif col in EUROS:
-            cfg[col] = st.column_config.NumberColumn(col, format="euro", width=110)
+            cfg[col] = st.column_config.NumberColumn(col, format="euro", width=110, step=0.01)
         elif col == C.COL_JOURS:
             cfg[col] = st.column_config.NumberColumn("Jours", format="%g", min_value=0, step=0.5)
         elif col == C.COL_HJ:
             cfg[col] = st.column_config.NumberColumn("Heures / jour", format="%g", min_value=0, step=0.5)
         elif col == C.COL_HEURES:
             cfg[col] = st.column_config.NumberColumn("Heures", format="%g h")
+        elif col == C.COL_SEM:
+            cfg[col] = st.column_config.NumberColumn("Semaines", format="%g", min_value=0, step=1)
     cfg["_ligne"] = None  # colonne technique masquée
     return cfg
 
@@ -249,11 +251,17 @@ with tab_dash:
 
 # --------------------------------------------------------------------------- saisie
 with tab_saisie:
-    editables = [x for x in C.COLONNES_EDITABLES if x in table.colonnes]
+    editables = table.editables
+    noms_courts = {C.COL_HJ: "Heures / jour", C.COL_JOURS: "Jours", C.COL_SEM: "Semaines", C.COL_TYPE: "Type"}
     st.caption(
-        "Modifiez les colonnes Salarié, Type, ACP, Jours et Heures / jour. Les autres sont calculées par le "
-        "Google Sheet. Les lignes vides en bas servent à ajouter un salarié. Rien n'est écrit avant « Enregistrer »."
+        "Colonnes modifiables (icône crayon) : " + ", ".join(noms_courts.get(x, x) for x in editables) + ". "
+        "Les autres sont calculées par le Google Sheet. Les lignes vides en bas servent à ajouter un salarié. "
+        "Rien n'est écrit avant « Enregistrer »."
     )
+    calculees = [x for x in C.COLONNES_EDITABLES if x in table.colonnes and x not in editables]
+    if calculees:
+        st.caption(f"« {', '.join(calculees)} » contient une formule dans ce tableau : elle reste calculée par "
+                   "le Google Sheet (pour la saisir à la main, effacez d'abord la formule dans le Sheet).")
     toutes = st.toggle("Afficher toutes les colonnes")
     colonnes = list(table.colonnes) if toutes else [x for x in C.COLONNES_PRINCIPALES if x in table.colonnes]
 
@@ -305,6 +313,7 @@ with tab_saisie:
             vals: dict = {}
             c1, c2 = st.columns(2)
             vals[C.COL_NOM] = c1.text_input("Salarié (nom)")
+            editables = table.editables
             if C.COL_TYPE in editables:
                 vals[C.COL_TYPE] = c2.selectbox("Type", types_connus, index=None, placeholder="Choisir ou écrire…",
                                                 accept_new_options=True)

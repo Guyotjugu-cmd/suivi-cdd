@@ -102,6 +102,20 @@ class Table:
         return self.df[~self.df[config.COL_NOM].map(vide)]
 
     @property
+    def editables(self) -> list[str]:
+        """Colonnes modifiables de ce tableau : celles de config.COLONNES_EDITABLES présentes,
+        sauf si toutes leurs cases sont des formules (colonne calculée par le Sheet)."""
+        out = []
+        for col in config.COLONNES_EDITABLES:
+            if col not in self.colonnes:
+                continue
+            lignes = list(self.df["_ligne"])
+            if lignes and all((l, col) in self.formules for l in lignes):
+                continue
+            out.append(col)
+        return out
+
+    @property
     def lignes_libres(self) -> list[int]:
         libres = self.df[self.df[config.COL_NOM].map(vide)]
         return [int(x) for x in libres["_ligne"]]
