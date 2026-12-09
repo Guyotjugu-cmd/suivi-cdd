@@ -18,7 +18,7 @@ import config
 from sheets import Classeur, Modif, Table, vide
 
 SYSTEME = f"""Tu es l'assistant de suivi des salariés en CDD d'une exploitation. Tu réponds en français, de façon brève.
-Tu travailles sur un Google Sheet dont chaque onglet est un tableau de salariés.
+Tu travailles sur un Google Sheet. Chaque onglet (un mois, ex. « BS Décembre ») contient un tableau de salariés par entreprise (ex. LIN, RCN VITICOL). Un tableau est désigné par « onglet › entreprise », ex. « BS Décembre › LIN ».
 
 Règles :
 - Appelle toujours `lire_donnees` avant de répondre à une question chiffrée ou de proposer une modification. N'invente jamais de chiffres.
@@ -33,15 +33,15 @@ Règles :
 OUTILS = [
     {
         "name": "lire_donnees",
-        "description": "Renvoie les salariés (toutes colonnes, y compris les colonnes calculées) d'un onglet, avec leur numéro de ligne, plus la liste des lignes libres.",
+        "description": "Renvoie les salariés (toutes colonnes, y compris les colonnes calculées) d'un tableau, avec leur numéro de ligne, plus la liste des lignes libres.",
         "input_schema": {
             "type": "object",
-            "properties": {"feuille": {"type": "string", "description": "Nom de l'onglet (optionnel : tous les onglets si omis)"}},
+            "properties": {"feuille": {"type": "string", "description": "Tableau « onglet › entreprise » (optionnel : tous les tableaux si omis)"}},
         },
     },
     {
         "name": "proposer_ajout",
-        "description": "Propose d'ajouter un salarié dans la première ligne libre d'un onglet.",
+        "description": "Propose d'ajouter un salarié dans la première ligne libre d'un tableau (« onglet › entreprise »).",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -106,7 +106,7 @@ class AgentIA:
     # -- outils -----------------------------------------------------------------------
     def _table(self, feuille: str) -> Table:
         if feuille not in self.tables:
-            raise ValueError(f"Onglet inconnu « {feuille} ». Onglets disponibles : {', '.join(self.tables)}")
+            raise ValueError(f"Tableau inconnu « {feuille} ». Tableaux disponibles : {', '.join(self.tables)}")
         return self.tables[feuille]
 
     def _ligne_salarie(self, t: Table, ligne: int) -> str:
@@ -138,7 +138,7 @@ class AgentIA:
             if vide(valeurs.get(config.COL_NOM)):
                 raise ValueError("Le nom du salarié est obligatoire.")
             if not t.lignes_libres:
-                raise ValueError("Aucune ligne libre dans cet onglet.")
+                raise ValueError("Aucune ligne libre dans ce tableau.")
             self.propositions.append(Proposition("ajout", a["feuille"], valeurs=valeurs, salarie=str(valeurs[config.COL_NOM])))
         elif nom == "proposer_modification":
             if a["colonne"] not in config.COLONNES_EDITABLES:

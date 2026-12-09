@@ -88,15 +88,30 @@ COLONNES_CONNUES = [
     COL_GD_R, COL_TRANSPORT, COL_EST, COL_NET, COL_BS, COL_SEM, COL_CONTRAT,
 ]
 
+# Autres façons d'écrire les en-têtes (accents, espaces et ponctuation ignorés).
+ALIAS_ENTETES = {
+    COL_TYPE: ["Type salarier", "Type de salarié", "Type contrat", "Type de contrat", "Type"],
+    COL_ACP: ["Acompte", "Acomptes"],
+    COL_JOURS: ["Nombre de jours", "Nb jours", "Jours"],
+    COL_HJ: ["Heures / jour", "Heure / jour", "Heures par jour"],
+    COL_HEURES: ["Heures total", "Total heures"],
+    COL_BS: ["BS Finale", "Total BS Final"],
+    COL_SEM: ["Nombre de semaines travaillées"],
+}
+
 # Colonnes que l'application a le droit de MODIFIER (celles que vous saisissez à la main).
-# Toutes les autres (Heure total, h * 9,74, GD, R, GD + R, Total Estimation...) sont
-# des calculs de votre Google Sheet : l'application les LIT mais n'y touche jamais.
-# -> Si l'une de ces colonnes est en réalité une formule chez vous, retirez-la d'ici.
-#    (Par sécurité, l'application refuse aussi d'écraser toute cellule contenant une formule.)
-COLONNES_EDITABLES = [
-    COL_NOM, COL_TYPE, COL_ACP, COL_JOURS, COL_HJ, COL_TRANSPORT,
-    COL_NET, COL_BS, COL_SEM, COL_CONTRAT,
-]
+# Toutes les autres (Heure total, GD, R, Total Estimation, Net versé...) sont lues mais
+# jamais modifiées. Par sécurité, l'application refuse aussi d'écraser une formule.
+COLONNES_EDITABLES = [COL_NOM, COL_TYPE, COL_ACP, COL_JOURS, COL_HJ]
+
+# Colonnes affichées par défaut dans la saisie et le détail (les autres sur demande).
+COLONNES_PRINCIPALES = [COL_NOM, COL_TYPE, COL_ACP, COL_JOURS, COL_HJ, COL_HEURES, COL_EST, COL_NET, COL_BS]
+
+# Colonnes en euros (pour l'affichage).
+COLONNES_EUROS = {COL_ACP, COL_TAUX, COL_GD, COL_R, COL_GD_R, COL_TRANSPORT, COL_EST, COL_NET, COL_BS}
+
+# Types proposés dans la liste déroulante (ceux déjà présents dans le Sheet s'ajoutent).
+TYPES_SALARIE = ["Ouvrier Agri", "Bûcheron"]
 
 # Colonnes de texte (toutes les autres sont lues comme des nombres si possible).
 COLONNES_TEXTE = {COL_NOM, COL_TYPE, COL_CONTRAT}

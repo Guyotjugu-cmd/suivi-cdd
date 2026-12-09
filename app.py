@@ -19,13 +19,14 @@ st.set_page_config(page_title="Suivi salariés CDD", page_icon="📋", layout="w
 
 # --------------------------------------------------------------------------- mot de passe
 if config.APP_PASSWORD and not st.session_state.get("connecte"):
-    st.title("📋 Suivi salariés CDD")
-    mdp = st.text_input("Mot de passe", type="password")
+    _, centre, _ = st.columns([1, 2, 1])
+    centre.title("📋 Suivi salariés CDD")
+    mdp = centre.text_input("Mot de passe", type="password")
     if mdp:
         if hmac.compare_digest(mdp.encode(), config.APP_PASSWORD.encode()):
             st.session_state["connecte"] = True
             st.rerun()
-        st.error("Mot de passe incorrect.")
+        centre.error("Mot de passe incorrect.")
     st.stop()
 
 # --------------------------------------------------------------------------- connexion
@@ -68,168 +69,234 @@ except Exception as e:  # noqa: BLE001
     st.stop()
 
 if not tables:
-    st.warning(f"Aucun onglet avec une colonne « {config.COL_NOM} » n'a été trouvé.")
+    st.warning(f"Aucun tableau avec une colonne « {config.COL_NOM} » n'a été trouvé dans le Google Sheet.")
     st.stop()
 
-# --------------------------------------------------------------------------- barre latérale
-st.sidebar.title("📋 Suivi CDD")
-feuille = st.sidebar.selectbox("Feuille", list(tables))
-if st.sidebar.button("🔄 Actualiser les données"):
-    actualiser()
-st.sidebar.link_button("Ouvrir dans Google Sheets", classeur.url)
-st.sidebar.caption("Les données sont relues toutes les 60 s ou à la demande.")
-table = tables[feuille]
+# --------------------------------------------------------------------------- mise en forme
+C = config
+EUROS = C.COLONNES_EUROS
 
-tab_dash, tab_saisie, tab_ia = st.tabs(["📊 Tableau de bord", "✏️ Saisie & modification", "🤖 Assistant IA"])
+
+def config_colonnes(colonnes: list[str], editables: list[str] | None = None, types: list[str] | None = None) -> dict:
+    """Formats d'affichage : euros, heures, noms courts."""
+    editables = editables or []
+    cfg: dict = {}
+    for col in colonnes:
+        if col == C.COL_NOM:
+            cfg[col] = st.column_config.TextColumn("Salarié", pinned=True, width="medium")
+        elif col == C.COL_TYPE:
+            cfg[col] = st.column_config.TextColumn("Type", help="Ex. : " + ", ".join(types or C.TYPES_SALARIE))
+        elif col == C.COL_CONTRAT:
+            cfg[col] = st.column_config.TextColumn("En contrat", width="small")
+        elif col in EUROS:
+            cfg[col] = st.column_config.NumberColumn(col, format="euro", width=110)
+        elif col == C.COL_JOURS:
+            cfg[col] = st.column_config.NumberColumn("Jours", format="%g", min_value=0, step=0.5)
+        elif col == C.COL_HJ:
+            cfg[col] = st.column_config.NumberColumn("Heures / jour", format="%g", min_value=0, step=0.5)
+        elif col == C.COL_HEURES:
+            cfg[col] = st.column_config.NumberColumn("Heures", format="%g h")
+    cfg["_ligne"] = None  # colonne technique masquée
+    return cfg
+
+
+def montrer_rapport(rapport: sheets.Rapport) -> None:
+    for msg in rapport.conflits + rapport.ignorees:
+        st.warning(msg)
+
+
+# --------------------------------------------------------------------------- barre latérale
+onglets = list(dict.fromkeys(t.onglet for t in tables.values()))
+with st.sidebar:
+    st.title("📋 Suivi CDD")
+    onglet = st.selectbox("Mois (onglet)", onglets)
+    du_mois = {k: t for k, t in tables.items() if t.onglet == onglet}
+    noms = [t.nom for t in du_mois.values()]
+    nom = st.radio("Entreprise", noms)
+    cle = sheets.cle_table(onglet, nom)
+    table = tables[cle]
+    st.divider()
+    if st.button("🔄 Actualiser", width="stretch"):
+        actualiser()
+    st.link_button("Ouvrir le Google Sheet", classeur.url, width="stretch")
+    st.caption("Données relues toutes les 60 s, ou avec « Actualiser ».")
+
+types_connus = sorted(
+    set(C.TYPES_SALARIE)
+    | {v for t in tables.values() if C.COL_TYPE in t.colonnes for v in t.df[C.COL_TYPE] if not sheets.vide(v)}
+)
+
+st.markdown(f"## {nom}")
+st.caption(onglet)
+tab_dash, tab_saisie, tab_ia = st.tabs(["📊 Tableau de bord", "✏️ Saisie", "🤖 Assistant IA"])
 
 # --------------------------------------------------------------------------- tableau de bord
 with tab_dash:
-    conso = st.toggle("Consolider toutes les feuilles", value=False, disabled=len(tables) < 2)
-    if conso:
-        df = pd.concat([t.df.assign(Feuille=n) for n, t in tables.items()], ignore_index=True)
-    else:
-        df = table.df
+    df = table.df
     k = ind.kpis(df)
 
     c = st.columns(4)
-    c[0].metric("Salariés", k["nb_salaries"], f"{k['nb_en_contrat']} en contrat", delta_color="off")
-    c[1].metric("Heures totales", ind.fmt_nb(k["heures"]))
-    c[2].metric("Total estimation", ind.fmt_eur(k["estimation"]))
-    c[3].metric("Net versé", ind.fmt_eur(k["net_verse"]))
+    titre_sal = f"Salariés · {k['nb_en_contrat']} en contrat" if C.COL_CONTRAT in table.colonnes else "Salariés"
+    c[0].metric(titre_sal, k["nb_salaries"], border=True)
+    c[1].metric("Heures", ind.fmt_nb(k["heures"]) + " h", border=True)
+    c[2].metric("Acomptes (ACP)", ind.fmt_eur(k["acp"], 0), border=True)
+    c[3].metric("Total estimation", ind.fmt_eur(k["estimation"], 0), border=True)
     c = st.columns(4)
-    c[0].metric("Total BS finale", ind.fmt_eur(k["bs_finale"]))
-    c[1].metric("Écart estimation − BS", ind.fmt_eur(k["ecart"]))
-    c[2].metric("Transport", ind.fmt_eur(k["transport"]))
-    c[3].metric("Coût estimé / heure", ind.fmt_eur(k["cout_heure"]))
+    c[0].metric("Net versé", ind.fmt_eur(k["net_verse"], 0), border=True)
+    c[1].metric("Total BS finale", ind.fmt_eur(k["bs_finale"], 0), border=True)
+    c[2].metric("Écart estimation − BS", ind.fmt_eur(k["ecart"], 0), border=True)
+    c[3].metric("Coût estimé / heure", ind.fmt_eur(k["cout_heure"]), border=True)
 
-    for niveau, msg in ind.alertes(df):
-        (st.warning if niveau == "warning" else st.info)(msg)
+    al = ind.alertes(df)
+    if al:
+        with st.expander(f"⚠️ Points à vérifier ({len(al)})"):
+            for niveau, msg in al:
+                (st.warning if niveau == "warning" else st.info)(msg)
+
+    st.markdown("#### Salariés")
+    colonnes = [x for x in C.COLONNES_PRINCIPALES if x in table.colonnes]
+    if C.COL_CONTRAT in table.colonnes:
+        colonnes.append(C.COL_CONTRAT)
+    detail = ind.salaries(df).copy()
+    for col in colonnes:  # cases vides affichées 0 plutôt que « None »
+        if pd.api.types.is_float_dtype(detail[col]):
+            detail[col] = detail[col].fillna(0.0)
+    if detail.empty:
+        st.caption("Aucun salarié dans ce tableau pour l'instant.")
+    else:
+        st.dataframe(detail[colonnes], hide_index=True, width="stretch",
+                     column_config=config_colonnes(colonnes))
 
     g1, g2 = st.columns(2)
-    pt = ind.par_type(df)
     with g1:
-        st.subheader("Par type de salarié")
+        st.markdown("#### Par type de salarié")
+        pt = ind.par_type(df)
         if pt.empty:
             st.caption("Pas encore de données.")
         else:
-            st.dataframe(pt, hide_index=True)
-            st.bar_chart(pt.set_index(config.COL_TYPE)[["Estimation", "Net versé", "BS finale"]])
+            st.dataframe(pt, hide_index=True, width="stretch", column_config={
+                "Heures": st.column_config.NumberColumn(format="%g h"),
+                **{x: st.column_config.NumberColumn(format="euro") for x in ("Estimation", "Net versé", "BS finale")}})
     with g2:
-        st.subheader("Écart estimation / BS finale")
+        st.markdown("#### Écart estimation / BS finale")
         e = ind.ecarts(df)
         if e.empty:
             st.caption("Aucun BS final renseigné pour l'instant.")
         else:
-            st.dataframe(e, hide_index=True)
+            st.dataframe(e, hide_index=True, width="stretch", column_config={
+                "Écart %": st.column_config.NumberColumn(format="%+.1f %%"),
+                **{x: st.column_config.NumberColumn(format="euro") for x in ("Estimation", "BS finale", "Écart")}})
 
-    st.subheader("Détail des salariés")
-    detail = ind.salaries(df).drop(columns=["_ligne"])
-    st.dataframe(detail, hide_index=True)
+    if len(du_mois) > 1:
+        st.markdown(f"#### Toutes les entreprises – {onglet}")
+        st.dataframe(ind.par_entreprise(du_mois), hide_index=True, width="stretch", column_config={
+            "Heures": st.column_config.NumberColumn(format="%g h"),
+            **{x: st.column_config.NumberColumn(format="euro")
+               for x in ("Acomptes", "Estimation", "Net versé", "BS finale")}})
 
-# --------------------------------------------------------------------------- saisie & modification
+# --------------------------------------------------------------------------- saisie
 with tab_saisie:
-    editables = [c for c in config.COLONNES_EDITABLES if c in table.colonnes]
+    editables = [x for x in C.COLONNES_EDITABLES if x in table.colonnes]
     st.caption(
-        "Modifiez directement les cases blanches. Les colonnes grisées sont des calculs de votre Google Sheet "
-        "(lecture seule). Rien n'est écrit tant que vous n'avez pas cliqué sur « Enregistrer »."
+        "Modifiez les colonnes Salarié, Type, ACP, Jours et Heures / jour. Les autres sont calculées par le "
+        "Google Sheet. Les lignes vides en bas servent à ajouter un salarié. Rien n'est écrit avant « Enregistrer »."
     )
+    toutes = st.toggle("Afficher toutes les colonnes")
+    colonnes = list(table.colonnes) if toutes else [x for x in C.COLONNES_PRINCIPALES if x in table.colonnes]
 
-    base = table.salaries.reset_index(drop=True)
-    cfg = {}
-    for col in table.colonnes:
-        if col == config.COL_CONTRAT:
-            cfg[col] = st.column_config.SelectboxColumn(col, options=["OUI", "NON"])
-        elif col in config.COLONNES_TEXTE:
-            cfg[col] = st.column_config.TextColumn(col)
-        elif pd.api.types.is_float_dtype(base[col]):
-            cfg[col] = st.column_config.NumberColumn(col, format="%.2f")
-    cle = f"editeur_{feuille}_{st.session_state['version']}"
+    libres = table.lignes_libres[:3]
+    base = table.df[(~table.df[C.COL_NOM].map(sheets.vide)) | table.df["_ligne"].isin(libres)].reset_index(drop=True)
+    vue = base.copy()
+    for col in editables:  # cases vides affichées 0 plutôt que « None »
+        if col not in C.COLONNES_TEXTE and pd.api.types.is_float_dtype(vue[col]):
+            vue[col] = vue[col].fillna(0.0)
+
     edite = st.data_editor(
-        base,
-        key=cle,
+        vue[colonnes + ["_ligne"]],
+        key=f"editeur_{cle}_{st.session_state['version']}_{toutes}",
         hide_index=True,
         num_rows="fixed",
-        column_order=table.colonnes,
-        column_config=cfg,
-        disabled=[c for c in table.colonnes if c not in editables],
+        width="stretch",
+        column_config=config_colonnes(colonnes, editables, types_connus),
+        disabled=[x for x in colonnes if x not in editables],
     )
 
-    modifs = sheets.diff(base, edite, editables)
+    modifs = sheets.diff(vue, edite, editables)
+    origine = table.df.set_index("_ligne")
+    for m in modifs:  # valeurs réelles du Sheet (et non 0 affiché) pour la détection des conflits
+        m.ancienne = origine.at[m.ligne, m.colonne]
+        m.nom_attendu = str(origine.at[m.ligne, C.COL_NOM])
+
     if modifs:
-        with st.expander(f"{len(modifs)} modification(s) en attente", expanded=True):
+        with st.container(border=True):
+            st.markdown(f"**{len(modifs)} modification(s) en attente**")
             st.dataframe(
-                pd.DataFrame(
-                    [{"Ligne": m.ligne, "Salarié": m.nom_attendu, "Colonne": m.colonne,
-                      "Avant": "" if sheets.vide(m.ancienne) else m.ancienne,
-                      "Après": "" if sheets.vide(m.nouvelle) else m.nouvelle} for m in modifs]
-                ),
-                hide_index=True,
+                pd.DataFrame([{"Ligne": m.ligne, "Salarié": m.nom_attendu or "(nouveau)", "Colonne": m.colonne,
+                               "Avant": "" if sheets.vide(m.ancienne) else str(m.ancienne),
+                               "Après": "" if sheets.vide(m.nouvelle) else str(m.nouvelle)} for m in modifs]),
+                hide_index=True, width="stretch",
             )
-        if st.button(f"💾 Enregistrer dans Google Sheets ({len(modifs)})", type="primary"):
-            rapport = classeur.ecrire(feuille, modifs)
-            if rapport.ecrites:
-                st.toast(f"{rapport.ecrites} cellule(s) enregistrée(s) ✅")
-            for msg in rapport.conflits + rapport.ignorees:
-                st.warning(msg)
-            if rapport.ok:
+            b1, b2 = st.columns(2)
+            if b1.button("💾 Enregistrer dans le Google Sheet", type="primary", width="stretch"):
+                rapport = classeur.ecrire(cle, modifs)
+                if rapport.ecrites:
+                    st.toast(f"{rapport.ecrites} case(s) enregistrée(s) ✅")
+                montrer_rapport(rapport)
+                if rapport.ok:
+                    actualiser()
+            if b2.button("Annuler les modifications", width="stretch"):
                 actualiser()
-            else:
-                st.info("Cliquez sur « Actualiser les données » dans la barre latérale pour recharger.")
 
-    st.divider()
-    left, right = st.columns([3, 2])
-
-    with left:
-        st.subheader("➕ Ajouter un salarié")
+    with st.expander("➕ Ajouter un salarié"):
         with st.form("ajout", clear_on_submit=True):
             vals: dict = {}
-            champs = st.columns(2)
-            for i, col in enumerate(editables):
-                zone = champs[i % 2]
-                if col == config.COL_CONTRAT:
-                    vals[col] = zone.selectbox(col, ["OUI", "NON"])
-                elif col in config.COLONNES_TEXTE:
-                    vals[col] = zone.text_input(col)
-                else:
-                    vals[col] = zone.number_input(col, value=None, step=0.5)
-            if st.form_submit_button("Ajouter dans le Google Sheet", type="primary"):
-                nom = (vals.get(config.COL_NOM) or "").strip()
-                if not nom:
+            c1, c2 = st.columns(2)
+            vals[C.COL_NOM] = c1.text_input("Salarié (nom)")
+            if C.COL_TYPE in editables:
+                vals[C.COL_TYPE] = c2.selectbox("Type", types_connus, index=None, placeholder="Choisir ou écrire…",
+                                                accept_new_options=True)
+            c1, c2, c3 = st.columns(3)
+            if C.COL_ACP in editables:
+                vals[C.COL_ACP] = c1.number_input("Acompte (ACP) €", value=None, min_value=0.0, step=50.0)
+            if C.COL_JOURS in editables:
+                vals[C.COL_JOURS] = c2.number_input("Jours travaillés", value=None, min_value=0.0, step=1.0)
+            if C.COL_HJ in editables:
+                vals[C.COL_HJ] = c3.number_input("Heures / jour", value=None, min_value=0.0, step=0.5)
+            if st.form_submit_button(f"Ajouter dans « {nom} »", type="primary"):
+                nouveau = (vals.get(C.COL_NOM) or "").strip()
+                if not nouveau:
                     st.error("Le nom du salarié est obligatoire.")
                 else:
-                    vals[config.COL_NOM] = nom
-                    if nom.casefold() in {sheets.norm(x) for x in table.salaries[config.COL_NOM]}:
-                        st.warning(f"Un salarié « {nom} » existe déjà dans cet onglet (ajouté quand même).")
+                    vals[C.COL_NOM] = nouveau
+                    if nouveau.casefold() in {sheets.norm(x) for x in table.salaries[C.COL_NOM]}:
+                        st.warning(f"« {nouveau} » existe déjà dans ce tableau (ajouté quand même).")
                     try:
-                        ligne, rapport = classeur.ajouter_salarie(feuille, vals)
-                        for msg in rapport.conflits + rapport.ignorees:
-                            st.warning(msg)
+                        ligne, rapport = classeur.ajouter_salarie(cle, vals)
+                        montrer_rapport(rapport)
                         if rapport.ecrites:
-                            st.success(f"{nom} ajouté en ligne {ligne}.")
+                            st.success(f"{nouveau} ajouté en ligne {ligne}.")
                             actualiser()
-                    except ValueError as e:
-                        st.error(str(e))
+                    except ValueError as err:
+                        st.error(str(err))
 
-    with right:
-        st.subheader("🗑️ Retirer un salarié")
+    with st.expander("🗑️ Retirer un salarié"):
         st.caption("Vide ses cases de saisie ; les formules du Google Sheet sont conservées.")
-        options = {f"Ligne {int(r['_ligne'])} – {r[config.COL_NOM]}": (int(r["_ligne"]), r[config.COL_NOM])
+        options = {f"{r[C.COL_NOM]} (ligne {int(r['_ligne'])})": (int(r["_ligne"]), r[C.COL_NOM])
                    for _, r in table.salaries.iterrows()}
         choix = st.selectbox("Salarié", list(options), index=None, placeholder="Choisir…")
         sur = st.checkbox("Je confirme")
         if st.button("Retirer", disabled=not (choix and sur)):
-            ligne, nom = options[choix]
-            rapport = classeur.vider_ligne(feuille, ligne, nom)
-            for msg in rapport.conflits + rapport.ignorees:
-                st.warning(msg)
+            ligne, qui = options[choix]
+            rapport = classeur.vider_ligne(cle, ligne, qui)
+            montrer_rapport(rapport)
             if rapport.ecrites:
                 actualiser()
 
 # --------------------------------------------------------------------------- assistant IA
 with tab_ia:
-    if not config.ANTHROPIC_API_KEY:
+    if not C.ANTHROPIC_API_KEY:
         st.info(
-            "Assistant désactivé. Pour l'activer, ajoutez ANTHROPIC_API_KEY dans le fichier .env. "
+            "Assistant désactivé. Pour l'activer, ajoutez ANTHROPIC_API_KEY dans les secrets. "
             "Il peut répondre à des questions (« qui a dépassé son estimation ? ») et préparer des "
             "modifications que vous validez avant écriture."
         )
@@ -241,17 +308,17 @@ with tab_ia:
         for role, texte in st.session_state["chat"]:
             st.chat_message(role).write(texte)
 
-        question = st.chat_input("Ex. : ajoute Martin Dupont, Bûcheron, 5 jours de 7 h, en contrat")
+        question = st.chat_input("Ex. : ajoute Martin Dupont dans LIN, Bûcheron, 5 jours de 7 h")
         if question:
             import anthropic
 
-            agent = agent_ia.AgentIA(anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY), tables)
+            agent = agent_ia.AgentIA(anthropic.Anthropic(api_key=C.ANTHROPIC_API_KEY), tables)
             st.session_state["chat"].append(("user", question))
             with st.spinner("Réflexion…"):
                 try:
                     texte = agent.repondre(st.session_state["api_msgs"], question)
-                except Exception as e:  # noqa: BLE001
-                    texte = f"Erreur lors de l'appel à l'API : {e}"
+                except Exception as err:  # noqa: BLE001
+                    texte = f"Erreur lors de l'appel à l'API : {err}"
             st.session_state["chat"].append(("assistant", texte))
             st.session_state["propositions"] += agent.propositions
             st.rerun()
@@ -263,8 +330,7 @@ with tab_ia:
                 a.write(p.resume())
                 if b.button("✅", key=f"ok{i}", help="Appliquer"):
                     rapport = agent_ia.appliquer(classeur, p)
-                    for msg in rapport.conflits + rapport.ignorees:
-                        st.warning(msg)
+                    montrer_rapport(rapport)
                     if rapport.ok:
                         st.session_state["propositions"].remove(p)
                         actualiser()

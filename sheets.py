@@ -6,12 +6,13 @@ Principes de sécurité :
   * avant d'écrire, on relit la feuille : si quelqu'un a modifié la cellule entre-temps
     (ou déplacé la ligne), on n'écrit pas et on le signale (pas d'écrasement silencieux).
 
-La partie "logique" (analyser_grille, diff, Classeur.ecrire...) ne dépend pas de gspread,
+La partie "logique" (analyser_onglet, diff, Classeur.ecrire...) ne dépend pas de gspread,
 ce qui permet de la tester sans connexion.
 """
 from __future__ import annotations
 
 import math
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -78,14 +79,23 @@ def valeur_pour_sheet(v: Any) -> Any:
 
 
 # --------------------------------------------------------------------------- modèle
+SEP = " › "  # séparateur onglet / tableau dans les identifiants de tableau
+
+
+def cle_table(onglet: str, nom: str) -> str:
+    return f"{onglet}{SEP}{nom}"
+
+
 @dataclass
 class Table:
-    titre: str
+    titre: str  # identifiant unique : « onglet › nom du tableau »
     ligne_entete: int
     colonnes: list[str]
     col_index: dict[str, int]  # nom de colonne -> index 0-based dans la feuille
-    df: pd.DataFrame  # toutes les lignes jusqu'au "Total" (lignes libres comprises) + "_ligne"
+    df: pd.DataFrame  # lignes du tableau jusqu'au "Total" (lignes libres comprises) + "_ligne"
     formules: set[tuple[int, str]] = field(default_factory=set)  # (ligne, colonne) avec formule
+    onglet: str = ""
+    nom: str = ""
 
     @property
     def salaries(self) -> pd.DataFrame:
@@ -118,73 +128,131 @@ class Rapport:
 
 
 # --------------------------------------------------------------------------- lecture
-def analyser_grille(titre: str, valeurs: list[list], formules: list[list] | None = None) -> Table | None:
-    """Transforme le contenu brut d'un onglet en Table. Renvoie None si l'onglet
-    ne contient pas de colonne 'Salarié' (ex. un onglet de notes)."""
-    formules = formules or []
-    i_ent = next(
-        (i for i, l in enumerate(valeurs[:20]) if any(norm(c) == norm(config.COL_NOM) for c in l)),
-        None,
-    )
-    if i_ent is None:
-        return None
+def cle(s: Any) -> str:
+    """Clé de comparaison d'un en-tête : sans accents, ni espaces, ni ponctuation."""
+    s = unicodedata.normalize("NFKD", str(s))
+    return "".join(c for c in s.casefold() if c.isalnum() and not unicodedata.combining(c))
 
-    largeur = max(len(l) for l in valeurs)
 
-    def pad(l: list) -> list:
-        return list(l) + [""] * (largeur - len(l))
+def _alias() -> dict[str, str]:
+    out = {cle(c): c for c in config.COLONNES_CONNUES}
+    for col, autres in config.ALIAS_ENTETES.items():
+        for a in autres:
+            out.setdefault(cle(a), col)
+    return out
 
-    connus = {norm(c): c for c in config.COLONNES_CONNUES}
-    colonnes: list[str] = []
-    col_index: dict[str, int] = {}
-    for j, h in enumerate(pad(valeurs[i_ent])):
-        h = " ".join(str(h).split())
-        if not h:
-            continue
-        h = connus.get(norm(h), h)
-        base, n = h, 2
-        while h in col_index:  # en-têtes en double
-            h, n = f"{base} ({n})", n + 1
-        colonnes.append(h)
-        col_index[h] = j
 
-    j_nom = col_index[config.COL_NOM]
-    lignes, numeros = [], []
-    for r in range(i_ent + 1, len(valeurs)):
-        l = pad(valeurs[r])
-        if norm(l[j_nom]) == "total":  # ligne de pied de tableau
+def _lettre(col: int) -> str:
+    return a1(1, col + 1)[:-1]
+
+
+def _colonnes_du_tableau(entetes: list, j_nom: int) -> list[tuple[str, int]]:
+    """Colonnes d'un tableau, de « Salarié » vers la droite, jusqu'au bord du tableau :
+    une colonne vide (séparateur), un autre tableau (MSA…) ou un en-tête déjà vu."""
+    alias = _alias()
+    cles = [cle(h) for h in entetes]
+    out: list[tuple[str, int]] = [(config.COL_NOM, j_nom)]
+    vus = {config.COL_NOM}
+    j = j_nom + 1
+    while j < len(entetes):
+        k = cles[j]
+        if not k:
+            if j == j_nom + 1 and config.COL_TYPE not in vus and alias.get(cles[j + 1] if j + 1 < len(cles) else "") != config.COL_TYPE:
+                out.append((config.COL_TYPE, j))  # colonne du type sans en-tête (ex. RCN)
+                vus.add(config.COL_TYPE)
+                j += 1
+                continue
+            # colonne vide : on continue seulement si une colonne attendue suit juste après
+            suite = next((cles[x] for x in range(j + 1, min(j + 3, len(cles))) if cles[x]), "")
+            if alias.get(suite) and alias[suite] not in vus:
+                j += 1
+                continue
             break
-        lignes.append([l[col_index[c]] for c in colonnes])
-        numeros.append(r + 1)
-
-    df = pd.DataFrame(lignes, columns=colonnes, dtype=object)
-    for c in colonnes:
-        if c in config.COLONNES_TEXTE:
-            df[c] = df[c].map(lambda v: "" if vide(v) else str(v).strip())
-            continue
-        conv = df[c].map(lambda v: float("nan") if vide(v) else to_float(v))
-        if all(vide(v) or not math.isnan(x) for v, x in zip(df[c], conv)):
-            df[c] = conv.astype(float)
-        else:
-            df[c] = df[c].map(lambda v: "" if vide(v) else str(v).strip())
-    df["_ligne"] = numeros
-
-    cellules_formule: set[tuple[int, str]] = set()
-    for r, num in zip(range(i_ent + 1, i_ent + 1 + len(numeros)), numeros):
-        if r < len(formules):
-            l = pad(formules[r])
-            for c in colonnes:
-                cell = l[col_index[c]]
-                if isinstance(cell, str) and cell.startswith("="):
-                    cellules_formule.add((num, c))
-
-    return Table(titre, i_ent + 1, colonnes, col_index, df, cellules_formule)
+        if k == cle(config.COL_NOM) or k.startswith("msa") or k.startswith("totalmsa"):
+            break
+        nom = alias.get(k, " ".join(str(entetes[j]).split()))
+        if nom in vus:
+            if k in alias:  # en-tête déjà vu : début d'un autre tableau
+                break
+            base, n = nom, 2
+            while nom in vus:
+                nom, n = f"{base} ({n})", n + 1
+        out.append((nom, j))
+        vus.add(nom)
+        j += 1
+    return out
 
 
-def lire_feuille(ws) -> Table | None:
+def analyser_onglet(onglet: str, valeurs: list[list], formules: list[list] | None = None) -> list[Table]:
+    """Trouve tous les tableaux de salariés d'un onglet : chaque en-tête « Salarié »
+    commence un tableau, dont le titre est la ligne juste au-dessus (ex. « LIN »)."""
+    formules = formules or []
+    if not valeurs:
+        return []
+    largeur = max(len(l) for l in valeurs)
+    grille = [list(l) + [""] * (largeur - len(l)) for l in valeurs]
+    k_nom = cle(config.COL_NOM)
+    entetes = [(i, j) for i, l in enumerate(grille) for j, c in enumerate(l) if cle(c) == k_nom]
+    lignes_entete = {i for i, _ in entetes}
+    pos_entetes = set(entetes)
+
+    tables: list[Table] = []
+    noms: set[str] = set()
+    for i_ent, j_nom in entetes:
+        cols = _colonnes_du_tableau(grille[i_ent], j_nom)
+        j_fin = max(j for _, j in cols)
+
+        nom = ""
+        for i_titre in (i_ent - 1, i_ent - 2):
+            if i_titre >= 0 and i_titre not in lignes_entete:
+                nom = next((" ".join(str(c).split()) for c in grille[i_titre][max(0, j_nom - 2): j_fin + 1] if not vide(c)), "")
+                if nom:
+                    break
+        nom = nom or f"Tableau {_lettre(j_nom)}{i_ent + 1}"
+        base, n = nom, 2
+        while nom in noms:
+            nom, n = f"{base} ({n})", n + 1
+        noms.add(nom)
+
+        lignes, numeros = [], []
+        for r in range(i_ent + 1, len(grille)):
+            v = grille[r][j_nom]
+            debut_autre = any((x, j) in pos_entetes for x in (r, r + 1) for j in range(j_nom, j_fin + 1))
+            if cle(v).startswith("total") or debut_autre:
+                break
+            lignes.append([grille[r][j] for _, j in cols])
+            numeros.append(r + 1)
+
+        colonnes = [c for c, _ in cols]
+        df = pd.DataFrame(lignes, columns=colonnes, dtype=object)
+        for c in colonnes:
+            if c in config.COLONNES_TEXTE:
+                df[c] = df[c].map(lambda v: "" if vide(v) else str(v).strip())
+                continue
+            conv = df[c].map(lambda v: float("nan") if vide(v) else to_float(v))
+            if all(vide(v) or not math.isnan(x) for v, x in zip(df[c], conv)):
+                df[c] = conv.astype(float)
+            else:
+                df[c] = df[c].map(lambda v: "" if vide(v) else str(v).strip())
+        df["_ligne"] = numeros
+
+        cellules_formule: set[tuple[int, str]] = set()
+        for num in numeros:
+            if num - 1 < len(formules):
+                l = formules[num - 1]
+                for c, j in cols:
+                    cell = l[j] if j < len(l) else ""
+                    if isinstance(cell, str) and cell.startswith("="):
+                        cellules_formule.add((num, c))
+
+        tables.append(Table(cle_table(onglet, nom), i_ent + 1, colonnes, dict(cols), df, cellules_formule, onglet, nom))
+    return tables
+
+
+def lire_feuille(ws) -> list[Table]:
     valeurs = ws.get_all_values(value_render_option="UNFORMATTED_VALUE")
     formules = ws.get_all_values(value_render_option="FORMULA")
-    return analyser_grille(ws.title, valeurs, formules)
+    return analyser_onglet(ws.title, valeurs, formules)
 
 
 def diff(avant: pd.DataFrame, apres: pd.DataFrame, editables: list[str] | None = None) -> list[Modif]:
@@ -227,27 +295,31 @@ class Classeur:
         return self._sh.url
 
     def tables(self) -> dict[str, Table]:
-        """Tous les onglets qui contiennent un tableau de salariés."""
+        """Tous les tableaux de salariés de tous les onglets, par identifiant « onglet › nom »."""
         out: dict[str, Table] = {}
         for ws in self._sh.worksheets():
-            t = lire_feuille(ws)
-            if t is not None:
-                out[ws.title] = t
+            for t in lire_feuille(ws):
+                out[t.titre] = t
         return out
 
+    def _onglet(self, titre: str):
+        onglet = titre.split(SEP, 1)[0]
+        return self._sh.worksheet(onglet)
+
     def lire(self, titre: str) -> Table:
-        t = lire_feuille(self._sh.worksheet(titre))
-        if t is None:
-            raise ValueError(f"L'onglet « {titre} » ne contient pas de colonne « {config.COL_NOM} ».")
-        return t
+        """Relit un tableau précis (« onglet › nom »)."""
+        for t in lire_feuille(self._onglet(titre)):
+            if t.titre == titre:
+                return t
+        raise ValueError(f"Tableau « {titre} » introuvable (titre modifié dans le Google Sheet ?).")
 
     # -- écriture --------------------------------------------------------------------
     def ecrire(self, titre: str, modifs: list[Modif]) -> Rapport:
         rapport = Rapport()
         if not modifs:
             return rapport
-        ws = self._sh.worksheet(titre)
-        frais = lire_feuille(ws)  # relecture juste avant d'écrire
+        ws = self._onglet(titre)
+        frais = self.lire(titre)  # relecture juste avant d'écrire
         idx = frais.df.set_index("_ligne")
         data = []
         for m in modifs:

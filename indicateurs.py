@@ -32,6 +32,7 @@ def kpis(df: pd.DataFrame) -> dict:
         "nb_salaries": int(len(s)),
         "nb_en_contrat": int(en_contrat(s).sum()),
         "jours": float(_num(s, config.COL_JOURS).sum()),
+        "acp": float(_num(s, config.COL_ACP).sum()),
         "heures": float(heures),
         "estimation": float(estimation),
         "net_verse": float(_num(s, config.COL_NET).sum()),
@@ -64,38 +65,61 @@ def ecarts(df: pd.DataFrame) -> pd.DataFrame:
     s = salaries(df).copy()
     s["Estimation"] = _num(s, config.COL_EST)
     s["BS finale"] = _num(s, config.COL_BS)
-    s = s[s["BS finale"] > 0]
+    s = s[s["BS finale"] > 0].copy()
     s["Écart"] = s["Estimation"] - s["BS finale"]
     s["Écart %"] = (s["Écart"] / s["BS finale"] * 100).round(1)
-    cols = [c for c in ("Feuille", config.COL_NOM) if c in s.columns] + ["Estimation", "BS finale", "Écart", "Écart %"]
+    cols = [c for c in ("Tableau", config.COL_NOM) if c in s.columns] + ["Estimation", "BS finale", "Écart", "Écart %"]
     return s[cols].sort_values("Écart %", key=lambda x: x.abs(), ascending=False)
 
 
+def par_entreprise(tables: dict) -> pd.DataFrame:
+    """Une ligne par tableau (entreprise) + une ligne Total."""
+    lignes = []
+    for t in tables.values():
+        k = kpis(t.df)
+        lignes.append({"Entreprise": t.nom, "Salariés": k["nb_salaries"], "Heures": k["heures"],
+                       "Acomptes": k["acp"], "Estimation": k["estimation"], "Net versé": k["net_verse"],
+                       "BS finale": k["bs_finale"]})
+    df = pd.DataFrame(lignes)
+    if len(df) > 1:
+        tot = df.drop(columns=["Entreprise"]).sum()
+        df = pd.concat([df, pd.DataFrame([{"Entreprise": "Total", **tot.to_dict()}])], ignore_index=True)
+    return df
+
+
+def _liste(noms: list[str], maxi: int = 6) -> str:
+    noms = [str(x) for x in noms]
+    return ", ".join(noms[:maxi]) + (f" et {len(noms) - maxi} autre(s)" if len(noms) > maxi else "")
+
+
 def alertes(df: pd.DataFrame) -> list[tuple[str, str]]:
-    """Contrôles de cohérence. Renvoie [(niveau, message)], niveau = 'warning' ou 'info'."""
+    """Contrôles de cohérence, regroupés. Renvoie [(niveau, message)], niveau = 'warning' ou 'info'."""
     out: list[tuple[str, str]] = []
     s = salaries(df)
-    groupes = [("", s)] if "Feuille" not in s.columns else [(f" (feuille {k})", g) for k, g in s.groupby("Feuille")]
+    groupes = [("", s)] if "Tableau" not in s.columns else [(f" ({k})", g) for k, g in s.groupby("Tableau")]
 
     for suffixe, g in groupes:
         noms = g[config.COL_NOM].map(norm)
         for nom in sorted(set(noms[noms.duplicated(keep=False)])):
             lignes = ", ".join(str(int(x)) for x in g.loc[noms == nom, "_ligne"])
-            out.append(("warning", f"Nom en double « {nom.title()} » (lignes {lignes}){suffixe} : vérifiez que ce n'est pas une erreur de saisie."))
+            out.append(("warning", f"Nom en double « {nom.title()} » (lignes {lignes}){suffixe}."))
 
-    for _, r in s.iterrows():
-        nom = r[config.COL_NOM]
-        if config.COL_TYPE in s.columns and vide(r[config.COL_TYPE]):
-            out.append(("warning", f"{nom} : type de salarié non renseigné."))
-        if en_contrat(pd.DataFrame([r])).iloc[0] and _num(pd.DataFrame([r]), config.COL_HEURES).iloc[0] == 0:
-            out.append(("info", f"{nom} : en contrat mais 0 heure comptabilisée."))
+    if config.COL_TYPE in s.columns:
+        sans_type = s.loc[s[config.COL_TYPE].map(vide), config.COL_NOM].tolist()
+        if sans_type:
+            out.append(("info", f"Type non renseigné pour {len(sans_type)} salarié(s) : {_liste(sans_type)}."))
+
+    if config.COL_CONTRAT in s.columns:
+        sans_h = s.loc[en_contrat(s) & (_num(s, config.COL_HEURES) == 0), config.COL_NOM].tolist()
+        if sans_h:
+            out.append(("info", f"{len(sans_h)} salarié(s) en contrat sans heures saisies : {_liste(sans_h)}."))
 
     vides = df[df[config.COL_NOM].map(vide)]
     for _, r in vides.iterrows():
         saisie = [c for c in config.COLONNES_EDITABLES if c != config.COL_NOM and c in df.columns and not vide(r[c]) and r[c] != 0]
         if saisie:
-            suffixe = f" (feuille {r['Feuille']})" if "Feuille" in df.columns else ""
-            out.append(("info", f"Ligne {int(r['_ligne'])}{suffixe} sans nom mais avec des données ({', '.join(saisie)}) : à vérifier."))
+            suffixe = f" ({r['Tableau']})" if "Tableau" in df.columns else ""
+            out.append(("warning", f"Ligne {int(r['_ligne'])}{suffixe} sans nom mais avec des données ({', '.join(saisie)})."))
 
     e = ecarts(df)
     for _, r in e[e["Écart %"].abs() > config.SEUIL_ECART_PCT].iterrows():
@@ -103,8 +127,8 @@ def alertes(df: pd.DataFrame) -> list[tuple[str, str]]:
     return out
 
 
-def fmt_eur(x: float) -> str:
-    return f"{x:,.2f}".replace(",", " ").replace(".", ",") + " €"
+def fmt_eur(x: float, decimales: int = 2) -> str:
+    return f"{x:,.{decimales}f}".replace(",", "\u202f").replace(".", ",") + " €"
 
 
 def fmt_nb(x: float, decimales: int = 1) -> str:
