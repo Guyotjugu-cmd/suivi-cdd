@@ -1,0 +1,20 @@
+[theme]
+base = "light"
+primaryColor = "#A8762F"
+backgroundColor = "#FAF7F1"
+secondaryBackgroundColor = "#F2EBDF"
+textColor = "#221D17"
+borderColor = "#E4D8C4"
+linkColor = "#8C5F22"
+font = "'Lato':https://fonts.googleapis.com/css2?family=Lato:wght@400;700&display=swap"
+headingFont = "'Cinzel':https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700&display=swap"
+headingFontWeights = 600
+baseRadius = "small"
+showSidebarBorder = false
+
+[theme.sidebar]
+backgroundColor = "#000000"
+secondaryBackgroundColor = "#1A1714"
+textColor = "#EADCC0"
+primaryColor = "#C9974F"
+borderColor = "#3A3329"
