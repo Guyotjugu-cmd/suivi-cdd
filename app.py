@@ -15,12 +15,31 @@ import config
 import indicateurs as ind
 import sheets
 
-st.set_page_config(page_title="Suivi salariés CDD", page_icon="📋", layout="wide")
+st.set_page_config(page_title="Suivi salariés CDD", page_icon=":material/agriculture:", layout="wide")
+
+# Finitions de style (le thème principal est dans .streamlit/config.toml)
+st.markdown(
+    """
+    <style>
+    h1, h2, h3, h4 { letter-spacing: 0.04em; }
+    [data-testid="stMetric"] { background: #FFFFFF; box-shadow: 0 1px 3px rgba(60, 40, 10, 0.06); }
+    [data-testid="stMetricLabel"] p { text-transform: uppercase; letter-spacing: 0.06em; font-size: 0.78rem;
+        color: #8A7A63; }
+    [data-testid="stMetricValue"] { color: #221D17; font-weight: 700; }
+    [data-testid="stSidebar"] [data-testid="stImage"] img { border-radius: 4px; }
+    .titre-or { height: 3px; width: 64px; background: linear-gradient(90deg, #A8762F, #D9B26F);
+        border-radius: 2px; margin: -0.4rem 0 0.6rem 0; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 # --------------------------------------------------------------------------- mot de passe
 if config.APP_PASSWORD and not st.session_state.get("connecte"):
     _, centre, _ = st.columns([1, 2, 1])
-    centre.title("📋 Suivi salariés CDD")
+    if config.LOGO_URL:
+        centre.image(config.LOGO_URL, width=160)
+    centre.title("Suivi salariés CDD")
     mdp = centre.text_input("Mot de passe", type="password")
     if mdp:
         if hmac.compare_digest(mdp.encode(), config.APP_PASSWORD.encode()):
@@ -108,7 +127,9 @@ def montrer_rapport(rapport: sheets.Rapport) -> None:
 # --------------------------------------------------------------------------- barre latérale
 onglets = list(dict.fromkeys(t.onglet for t in tables.values()))
 with st.sidebar:
-    st.title("📋 Suivi CDD")
+    if C.LOGO_URL:
+        st.image(C.LOGO_URL, width=170)
+    st.markdown("### Suivi CDD")
     onglet = st.selectbox("Mois (onglet)", onglets)
     du_mois = {k: t for k, t in tables.items() if t.onglet == onglet}
     noms = [t.nom for t in du_mois.values()]
@@ -116,9 +137,9 @@ with st.sidebar:
     cle = sheets.cle_table(onglet, nom)
     table = tables[cle]
     st.divider()
-    if st.button("🔄 Actualiser", width="stretch"):
+    if st.button("Actualiser", icon=":material/refresh:", width="stretch"):
         actualiser()
-    st.link_button("Ouvrir le Google Sheet", classeur.url, width="stretch")
+    st.link_button("Ouvrir le Google Sheet", classeur.url, icon=":material/open_in_new:", width="stretch")
     st.caption("Données relues toutes les 60 s, ou avec « Actualiser ».")
 
 types_connus = sorted(
@@ -127,8 +148,9 @@ types_connus = sorted(
 )
 
 st.markdown(f"## {nom}")
+st.markdown('<div class="titre-or"></div>', unsafe_allow_html=True)
 st.caption(onglet)
-tab_dash, tab_saisie, tab_ia = st.tabs(["📊 Tableau de bord", "✏️ Saisie", "🤖 Assistant IA"])
+tab_dash, tab_saisie, tab_ia = st.tabs([":material/dashboard: Tableau de bord", ":material/edit: Saisie", ":material/smart_toy: Assistant IA"])
 
 # --------------------------------------------------------------------------- tableau de bord
 with tab_dash:
@@ -136,22 +158,22 @@ with tab_dash:
     k = ind.kpis(df)
 
     c = st.columns(4)
-    titre_sal = f"Salariés · {k['nb_en_contrat']} en contrat" if C.COL_CONTRAT in table.colonnes else "Salariés"
-    c[0].metric(titre_sal, k["nb_salaries"], border=True)
+    sous = f"dont {k['nb_en_contrat']} en contrat" if C.COL_CONTRAT in table.colonnes else None
+    c[0].metric("Salariés", k["nb_salaries"], sous, delta_color="off", delta_arrow="off", border=True)
     c[1].metric("Heures", ind.fmt_nb(k["heures"]) + " h", border=True)
-    c[2].metric("Acomptes (ACP)", ind.fmt_eur(k["acp"], 0), border=True)
-    c[3].metric("Total estimation", ind.fmt_eur(k["estimation"], 0), border=True)
+    c[2].metric("Acomptes", ind.fmt_eur(k["acp"], 0), border=True)
+    c[3].metric("Estimation", ind.fmt_eur(k["estimation"], 0), border=True)
     c = st.columns(4)
     c[0].metric("Net versé", ind.fmt_eur(k["net_verse"], 0), border=True)
-    c[1].metric("Total BS finale", ind.fmt_eur(k["bs_finale"], 0), border=True)
-    c[2].metric("Écart estimation − BS", ind.fmt_eur(k["ecart"], 0), border=True)
-    c[3].metric("Coût estimé / heure", ind.fmt_eur(k["cout_heure"]), border=True)
+    c[1].metric("BS finale", ind.fmt_eur(k["bs_finale"], 0), border=True)
+    c[2].metric("Écart est. − BS", ind.fmt_eur(k["ecart"], 0), border=True)
+    c[3].metric("Coût / heure", ind.fmt_eur(k["cout_heure"]), border=True)
 
     al = ind.alertes(df)
     if al:
-        with st.expander(f"⚠️ Points à vérifier ({len(al)})"):
+        with st.expander(f"Points à vérifier ({len(al)})", icon=":material/error_outline:"):
             for niveau, msg in al:
-                (st.warning if niveau == "warning" else st.info)(msg)
+                (st.warning if niveau == "warning" else st.info)(msg, icon=":material/info:")
 
     st.markdown("#### Salariés")
     colonnes = [x for x in C.COLONNES_PRINCIPALES if x in table.colonnes]
@@ -237,7 +259,7 @@ with tab_saisie:
                 hide_index=True, width="stretch",
             )
             b1, b2 = st.columns(2)
-            if b1.button("💾 Enregistrer dans le Google Sheet", type="primary", width="stretch"):
+            if b1.button("Enregistrer dans le Google Sheet", icon=":material/save:", type="primary", width="stretch"):
                 rapport = classeur.ecrire(cle, modifs)
                 if rapport.ecrites:
                     st.toast(f"{rapport.ecrites} case(s) enregistrée(s) ✅")
@@ -247,7 +269,7 @@ with tab_saisie:
             if b2.button("Annuler les modifications", width="stretch"):
                 actualiser()
 
-    with st.expander("➕ Ajouter un salarié"):
+    with st.expander("Ajouter un salarié", icon=":material/person_add:"):
         with st.form("ajout", clear_on_submit=True):
             vals: dict = {}
             c1, c2 = st.columns(2)
@@ -279,13 +301,13 @@ with tab_saisie:
                     except ValueError as err:
                         st.error(str(err))
 
-    with st.expander("🗑️ Retirer un salarié"):
+    with st.expander("Retirer un salarié", icon=":material/person_remove:"):
         st.caption("Vide ses cases de saisie ; les formules du Google Sheet sont conservées.")
         options = {f"{r[C.COL_NOM]} (ligne {int(r['_ligne'])})": (int(r["_ligne"]), r[C.COL_NOM])
                    for _, r in table.salaries.iterrows()}
         choix = st.selectbox("Salarié", list(options), index=None, placeholder="Choisir…")
         sur = st.checkbox("Je confirme")
-        if st.button("Retirer", disabled=not (choix and sur)):
+        if st.button("Retirer", icon=":material/delete:", disabled=not (choix and sur)):
             ligne, qui = options[choix]
             rapport = classeur.vider_ligne(cle, ligne, qui)
             montrer_rapport(rapport)

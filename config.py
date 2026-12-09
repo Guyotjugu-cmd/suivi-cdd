@@ -65,6 +65,11 @@ APP_PASSWORD = _reglage("APP_PASSWORD")
 ANTHROPIC_API_KEY = _reglage("ANTHROPIC_API_KEY")
 ANTHROPIC_MODEL = _reglage("ANTHROPIC_MODEL", "claude-sonnet-5-5")
 
+# Logo affiché dans la barre latérale (laisser vide pour aucun logo).
+LOGO_URL = _reglage(
+    "LOGO_URL", "https://www.rcnviticole.fr/wp-content/uploads/2024/10/cropped-RCN-Viticole_page-0001-1-1-300x295.png"
+)
+
 # --- Colonnes de la feuille ----------------------------------------------------
 COL_NOM = "Salarié"
 COL_TYPE = "Type salarié"
