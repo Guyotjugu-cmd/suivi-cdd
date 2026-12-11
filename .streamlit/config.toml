@@ -1,4 +1,4 @@
-[theme]
+theme]
 base = "light"
 primaryColor = "#A8762F"
 backgroundColor = "#FAF7F1"
@@ -16,5 +16,4 @@ showSidebarBorder = false
 backgroundColor = "#000000"
 secondaryBackgroundColor = "#1A1714"
 textColor = "#EADCC0"
-primaryColor = "#C9974F"
-borderColor = "#3A3329"
+primaryColor = "#C9974
