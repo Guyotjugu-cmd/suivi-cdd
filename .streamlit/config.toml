@@ -1,19 +1,20 @@
 [theme]
 base = "light"
-primaryColor = "#A8762F"
-backgroundColor = "#FAF7F1"
-secondaryBackgroundColor = "#F2EBDF"
-textColor = "#221D17"
-borderColor = "#E4D8C4"
-linkColor = "#8C5F22"
-font = "'Lato':https://fonts.googleapis.com/css2?family=Lato:wght@400;700&display=swap"
-headingFont = "'Cinzel':https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700&display=swap"
-headingFontWeights = 600
-baseRadius = "small"
+primaryColor = "#B8832A"
+backgroundColor = "#F5F7FB"
+secondaryBackgroundColor = "#E9EEF6"
+textColor = "#172A49"
+borderColor = "#DCE3EE"
+linkColor = "#2F6FB8"
+font = "'Inter':https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap"
+headingFont = "'Montserrat':https://fonts.googleapis.com/css2?family=Montserrat:wght@600;700&display=swap"
+headingFontWeights = 700
+baseRadius = "medium"
 showSidebarBorder = false
 
 [theme.sidebar]
-backgroundColor = "#000000"
-secondaryBackgroundColor = "#1A1714"
-textColor = "#EADCC0"
-primaryColor = "#C9974
+backgroundColor = "#172A49"
+secondaryBackgroundColor = "#213A63"
+textColor = "#E6ECF5"
+primaryColor = "#D9A43A"
+borderColor = "#2E4A78"
