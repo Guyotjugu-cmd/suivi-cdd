@@ -4,8 +4,10 @@ Lancement :  streamlit run app.py
 """
 from __future__ import annotations
 
+import base64
 import hmac
 import html
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
@@ -17,44 +19,114 @@ import indicateurs as ind
 import logos
 import sheets
 
-st.set_page_config(page_title="ROTTA · Suivi CDD", page_icon=logos.EMBLEME, layout="wide")
+st.set_page_config(page_title="ROTTA · Suivi CDD", page_icon=logos.EMBLEME, layout="wide",
+                   initial_sidebar_state="collapsed")
+EMBLEME_B64 = base64.b64encode(logos.EMBLEME).decode()
+LOGO_B64 = base64.b64encode(logos.LOGO_COULEUR).decode()
 
 # Finitions de style (le thème principal est dans .streamlit/config.toml)
 st.markdown(
     """
     <style>
-    :root { --nuit: #172A49; --or: #D9A43A; --or-fonce: #B8832A; --bleu: #2F6FB8; --vert: #1E9E8C; }
+    :root { --nuit: #172A49; --or: #D9A43A; --or-fonce: #B8832A; --bleu: #2F6FB8; --vert: #1E9E8C;
+        --gris: #6B7A93; --trait: #E3E9F2; }
     h1, h2, h3, h4, h5 { letter-spacing: 0.01em; color: var(--nuit); }
+    [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"] { display: none; }
+    [data-testid="stMainBlockContainer"] { max-width: 1100px; padding-top: 2.2rem; padding-bottom: 8.5rem; }
+    /* En-tête des pages (emblème + titre) */
+    .entete { display: flex; align-items: center; gap: 0.9rem; margin: 0 0 1.1rem 0; }
+    .entete img { width: 54px; height: 54px; }
+    .entete .sur { margin: 0; color: var(--or-fonce); font-size: 0.72rem; letter-spacing: 0.16em;
+        font-weight: 600; text-transform: uppercase; }
+    .entete .titre { margin: 0; font-family: 'Montserrat', sans-serif; font-weight: 800; font-size: 2.1rem;
+        color: var(--nuit); text-transform: uppercase; line-height: 1.05; letter-spacing: 0.01em; }
+    .entete .date { margin: 0 0 0 auto; color: var(--gris); font-weight: 600; letter-spacing: 0.12em;
+        font-size: 0.8rem; }
+    .section { font-family: 'Montserrat', sans-serif; font-weight: 800; text-transform: uppercase;
+        font-size: 1.15rem; color: var(--nuit); margin: 1.6rem 0 0.6rem 0; padding-top: 1.1rem;
+        border-top: 1px solid var(--trait); letter-spacing: 0.02em; }
+    /* Carte « ce mois-ci » */
+    .affiche { background: linear-gradient(135deg, #FFFFFF 0%, #F3F6FB 55%, #FBF3E2 100%);
+        border: 1px solid var(--trait); border-radius: 22px; padding: 1.2rem 1.4rem 1.1rem;
+        box-shadow: 0 10px 30px rgba(23, 42, 73, 0.08); margin-bottom: 0.9rem; }
+    .affiche .ligne-haut { display: flex; align-items: center; gap: 0.8rem; }
+    .affiche .tag { background: var(--nuit); color: var(--or); font-weight: 700; font-size: 0.75rem;
+        letter-spacing: 0.12em; padding: 0.3rem 0.8rem; border-radius: 8px; }
+    .affiche .quoi { font-weight: 700; letter-spacing: 0.12em; font-size: 0.85rem; color: var(--nuit); }
+    .affiche .quand { margin-left: auto; color: var(--gris); font-weight: 600; letter-spacing: 0.1em;
+        font-size: 0.8rem; text-transform: uppercase; }
+    .affiche .corps { display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem;
+        margin-top: 0.9rem; flex-wrap: wrap; }
+    .affiche .petit { margin: 0; color: var(--gris); font-size: 0.72rem; font-weight: 600; letter-spacing: 0.12em; }
+    .affiche .gros { margin: 0.1rem 0; font-family: 'Montserrat', sans-serif; font-weight: 800;
+        font-size: 2.6rem; color: var(--nuit); line-height: 1.1; }
+    .affiche .moyen { margin: 0.1rem 0; font-family: 'Montserrat', sans-serif; font-weight: 800;
+        font-size: 1.8rem; color: var(--nuit); }
+    .affiche .droite { text-align: right; }
+    .affiche .detail { margin: 0; color: #4A5A75; font-size: 0.92rem; }
+    .affiche .barre { height: 6px; background: #E4EAF3; border-radius: 99px; margin-top: 1rem; overflow: hidden; }
+    .affiche .barre div { height: 100%; background: linear-gradient(90deg, var(--or-fonce), var(--or));
+        border-radius: 99px; }
+    /* Tuiles (entreprises, mois) */
+    [class*="st-key-tuile_"], [class*="st-key-choix_"] { background: #FFFFFF; border-radius: 18px !important;
+        box-shadow: 0 4px 16px rgba(23, 42, 73, 0.06); }
+    .tuile-nom { margin: 0; font-weight: 700; color: var(--nuit); letter-spacing: 0.04em; text-transform: uppercase;
+        font-size: 0.88rem; }
+    .tuile-nom .actif { color: var(--or); font-size: 0.8rem; }
+    .tuile-chiffre { margin: 0.2rem 0 0; font-family: 'Montserrat', sans-serif; font-weight: 800; font-size: 1.5rem;
+        color: var(--nuit); }
+    .tuile-detail { margin: 0; color: var(--gris); font-size: 0.85rem; }
+    /* Cartes « à vérifier » */
+    .carte-info { background: #FFFFFF; border: 1px solid var(--trait); border-radius: 16px; padding: 0.8rem 1rem;
+        margin-bottom: 0.7rem; box-shadow: 0 2px 10px rgba(23, 42, 73, 0.05); }
+    .carte-info .tag-carte { font-weight: 700; font-size: 0.7rem; letter-spacing: 0.14em; color: #C2410C; }
+    .carte-info.info .tag-carte { color: var(--bleu); }
+    .carte-info.ok .tag-carte { color: var(--vert); }
+    .carte-info p { margin: 0.2rem 0 0; color: var(--nuit); font-size: 0.95rem; }
+    /* Barre d'onglets en bas de l'écran */
+    .st-key-nav { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); width: min(780px, 96vw);
+        z-index: 999990; background: rgba(255, 255, 255, 0.97); backdrop-filter: blur(10px);
+        border: 1px solid var(--trait); border-radius: 26px; box-shadow: 0 12px 34px rgba(23, 42, 73, 0.18);
+        padding: 7px 8px; }
+    .st-key-nav [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; gap: 4px !important; }
+    .st-key-nav [data-testid="stColumn"] { min-width: 0 !important; width: auto !important; flex: 1 1 0 !important; }
+    .st-key-nav button { height: 60px; border-radius: 18px !important; padding: 4px 2px !important; }
+    .st-key-nav button > div > span { display: flex !important; flex-direction: column !important; align-items: center;
+        gap: 1px !important; }
+    .st-key-nav button > div > span > span:first-child { margin: 0 !important; }
+    .st-key-nav button p { font-size: 0.72rem !important; font-weight: 600; white-space: nowrap; }
+    .st-key-nav button [data-testid="stIconMaterial"] { font-size: 1.5rem !important; margin: 0 !important; }
+    .st-key-nav button[kind="tertiary"] { color: #7A879C; }
+    .st-key-nav button[kind="primary"] { background: var(--nuit) !important; color: var(--or) !important;
+        border: none !important; }
     /* Cartes chiffres : fond blanc, liseré de couleur différent par colonne */
-    [data-testid="stMetric"] { background: #FFFFFF; border: 1px solid #E3E9F2 !important;
-        border-top: 4px solid var(--accent, var(--nuit)) !important; border-radius: 12px;
+    [data-testid="stMetric"] { background: #FFFFFF; border: 1px solid var(--trait) !important;
+        border-top: 4px solid var(--accent, var(--nuit)) !important; border-radius: 14px;
         box-shadow: 0 4px 14px rgba(23, 42, 73, 0.06); padding: 0.9rem 1.1rem; }
     [data-testid="stColumn"]:nth-child(4n+1) { --accent: var(--nuit); }
     [data-testid="stColumn"]:nth-child(4n+2) { --accent: var(--or); }
     [data-testid="stColumn"]:nth-child(4n+3) { --accent: var(--bleu); }
     [data-testid="stColumn"]:nth-child(4n+4) { --accent: var(--vert); }
     [data-testid="stMetricLabel"] p { text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.74rem;
-        font-weight: 600; color: #6B7A93; }
+        font-weight: 600; color: var(--gris); }
     [data-testid="stMetricValue"] { color: var(--nuit); font-family: 'Montserrat', sans-serif; font-weight: 700;
         font-size: clamp(1.25rem, 1.9vw, 1.85rem); }
-    /* Bandeau de titre */
+    /* Bandeau de titre (tableau de bord, saisie, assistant) */
     .bandeau { background: linear-gradient(120deg, #172A49 0%, #22406E 65%, #2F5A94 100%); color: #FFFFFF;
-        border-radius: 14px; padding: 1.3rem 1.6rem; margin: 0 0 1rem 0; position: relative; overflow: hidden;
+        border-radius: 20px; padding: 1.2rem 1.5rem; margin: 0 0 1rem 0; position: relative; overflow: hidden;
         box-shadow: 0 8px 24px rgba(23, 42, 73, 0.18); }
     .bandeau::after { content: ""; position: absolute; right: -40px; top: -40px; width: 180px; height: 180px;
         border-radius: 50%; border: 18px solid rgba(217, 164, 58, 0.18); }
-    .bandeau .titre { font-family: 'Montserrat', sans-serif; font-weight: 700; font-size: 1.9rem; margin: 0;
-        letter-spacing: 0.02em; }
+    .bandeau .titre { font-family: 'Montserrat', sans-serif; font-weight: 800; font-size: 1.8rem; margin: 0;
+        letter-spacing: 0.02em; text-transform: uppercase; }
     .bandeau .trait { height: 3px; width: 56px; background: var(--or); border-radius: 2px; margin: 0.45rem 0; }
     .bandeau .sous { color: #C9D5E8; font-size: 0.95rem; margin: 0; }
     .bandeau .puce { display: inline-block; background: rgba(217, 164, 58, 0.18); color: #F3D08A;
         border: 1px solid rgba(217, 164, 58, 0.45); border-radius: 999px; padding: 0.1rem 0.7rem;
-        font-size: 0.8rem; margin-left: 0.5rem; }
-    /* Onglets */
+        font-size: 0.8rem; margin-left: 0.6rem; vertical-align: middle; text-transform: none; letter-spacing: 0; }
     [data-baseweb="tab"] p { font-weight: 600; }
-    [data-testid="stSidebar"] hr { border-color: #2E4A78; }
-    [data-testid="stExpander"] details { background: #FFFFFF; border-radius: 12px; }
-    [data-testid="stDataFrame"] { border-radius: 10px; overflow: hidden; }
+    [data-testid="stExpander"] details { background: #FFFFFF; border-radius: 14px; }
+    [data-testid="stDataFrame"] { border-radius: 12px; overflow: hidden; }
     </style>
     """,
     unsafe_allow_html=True,
@@ -62,15 +134,37 @@ st.markdown(
 
 # --------------------------------------------------------------------------- mot de passe
 if config.APP_PASSWORD and not st.session_state.get("connecte"):
-    _, centre, _ = st.columns([1, 2, 1])
-    centre.image(logos.LOGO_COULEUR, width=240)
-    centre.markdown("### Suivi des salariés CDD")
-    mdp = centre.text_input("Mot de passe", type="password")
-    if mdp:
-        if hmac.compare_digest(mdp.encode(), config.APP_PASSWORD.encode()):
-            st.session_state["connecte"] = True
-            st.rerun()
-        centre.error("Mot de passe incorrect.")
+    st.markdown(
+        """<style>
+        [data-testid="stAppViewContainer"] { background: radial-gradient(1100px 620px at 50% -12%, #2F5A94 0%,
+            #172A49 52%, #0E1A30 100%); }
+        [data-testid="stHeader"] { background: transparent; }
+        .st-key-connexion { background: #FFFFFF; border-radius: 28px; padding: 2.4rem 2.2rem 1.8rem;
+            box-shadow: 0 30px 70px rgba(0, 0, 0, 0.35); max-width: 430px; margin: 7vh auto 0; }
+        .st-key-connexion [data-testid="stForm"] { border: none; padding: 0; }
+        .logo-connexion { text-align: center; }
+        .logo-connexion img { width: 210px; max-width: 80%; }
+        .logo-connexion .trait { width: 44px; height: 3px; background: #D9A43A; border-radius: 2px;
+            margin: 1.2rem auto 0.8rem; }
+        .logo-connexion p { margin: 0 0 1.2rem; color: #6B7A93; font-size: 0.78rem; letter-spacing: 0.18em;
+            font-weight: 600; text-transform: uppercase; }
+        .pied-connexion { text-align: center; color: rgba(230, 236, 245, 0.6); font-size: 0.78rem;
+            letter-spacing: 0.08em; margin-top: 1.4rem; }
+        </style>""",
+        unsafe_allow_html=True,
+    )
+    with st.container(key="connexion"):
+        st.markdown(f'<div class="logo-connexion"><img src="data:image/png;base64,{LOGO_B64}" alt="ROTTA">'
+                    '<div class="trait"></div><p>Espace paie · Salariés CDD</p></div>', unsafe_allow_html=True)
+        with st.form("form_connexion", border=False):
+            mdp = st.text_input("Mot de passe", type="password", placeholder="Votre mot de passe")
+            ok = st.form_submit_button("Se connecter", type="primary", width="stretch", icon=":material/lock_open:")
+        if ok:
+            if hmac.compare_digest(mdp.encode(), config.APP_PASSWORD.encode()):
+                st.session_state["connecte"] = True
+                st.rerun()
+            st.error("Mot de passe incorrect.")
+    st.markdown('<p class="pied-connexion">Accès réservé · ROTTA Gestion administrative</p>', unsafe_allow_html=True)
     st.stop()
 
 # --------------------------------------------------------------------------- connexion
@@ -184,44 +278,202 @@ def fenetre_nouveau_mois(onglets: list[str], courant: str) -> None:
         montrer_rapport(rapport)
 
 
-# --------------------------------------------------------------------------- barre latérale
+# --------------------------------------------------------------------------- navigation
+ss = st.session_state
 onglets = list(dict.fromkeys(t.onglet for t in tables.values()))
-with st.sidebar:
-    st.image(C.LOGO_URL or logos.LOGO_BLANC, width=190)
-    st.markdown('<p style="text-align:center;color:#D9A43A;letter-spacing:.18em;font-size:.72rem;'
-                'font-weight:600;margin:.2rem 0 1rem">SUIVI DES SALARIÉS CDD</p>', unsafe_allow_html=True)
-    a_ouvrir = st.session_state.pop("onglet_a_ouvrir", None)
-    if a_ouvrir in onglets:
-        st.session_state["onglet"] = a_ouvrir
-    onglet = st.selectbox("Mois (onglet)", onglets, key="onglet")
-    if st.button("Nouveau mois", icon=":material/calendar_add_on:", width="stretch"):
-        fenetre_nouveau_mois(onglets, onglet)
-    du_mois = {k: t for k, t in tables.items() if t.onglet == onglet}
-    noms = [t.nom for t in du_mois.values()]
-    nom = st.radio("Entreprise", noms)
-    cle = sheets.cle_table(onglet, nom)
-    table = tables[cle]
-    st.divider()
-    if st.button("Actualiser", icon=":material/refresh:", width="stretch"):
-        actualiser()
-    st.link_button("Ouvrir le Google Sheet", classeur.url, icon=":material/open_in_new:", width="stretch")
-    st.caption("Données relues toutes les 60 s, ou avec « Actualiser ».")
+a_ouvrir = ss.pop("onglet_a_ouvrir", None)
+if a_ouvrir in onglets:
+    ss["onglet"] = a_ouvrir
+if ss.get("onglet") not in onglets:
+    ss["onglet"] = onglets[-1]  # le mois le plus récent (onglets dans l'ordre du classeur)
+onglet = ss["onglet"]
+du_mois = {k: t for k, t in tables.items() if t.onglet == onglet}
+noms = [t.nom for t in du_mois.values()]
+if ss.get("entreprise") not in noms:
+    ss["entreprise"] = noms[0]
+nom = ss["entreprise"]
+cle = sheets.cle_table(onglet, nom)
+table = tables[cle]
+page = ss.setdefault("page", "accueil")
 
 types_connus = sorted(
     set(C.TYPES_SALARIE)
     | {v for t in tables.values() if C.COL_TYPE in t.colonnes for v in t.df[C.COL_TYPE] if not sheets.vide(v)}
 )
 
-nb = len(table.salaries)
-st.markdown(
-    f'<div class="bandeau"><p class="titre">{html.escape(nom)}<span class="puce">{nb} salarié{"s" if nb > 1 else ""}'
-    f'</span></p><div class="trait"></div><p class="sous">{html.escape(onglet)}</p></div>',
-    unsafe_allow_html=True,
-)
-tab_dash, tab_saisie, tab_ia = st.tabs([":material/dashboard: Tableau de bord", ":material/edit: Saisie", ":material/smart_toy: Assistant IA"])
+
+def aller(nouvelle_page: str, **choix) -> None:
+    ss.update(page=nouvelle_page, **choix)
+
+
+PAGES = [
+    ("accueil", "Accueil", ":material/home:"),
+    ("entreprise", "Entreprise", ":material/domain:"),
+    ("mois", "Mois", ":material/calendar_month:"),
+    ("dash", "Tableau", ":material/dashboard:"),
+    ("saisie", "Saisie", ":material/edit_note:"),
+    ("ia", "Assistant", ":material/smart_toy:"),
+]
+with st.container(key="nav"):
+    for col, (p, libelle, icone) in zip(st.columns(len(PAGES), gap=None), PAGES):
+        col.button(libelle, icon=icone, key=f"nav_{p}", on_click=aller, args=(p,), width="stretch",
+                   type="primary" if page == p else "tertiary")
+
+
+def pluriel(n: int, mot: str) -> str:
+    return f"{n} {mot}{'s' if n > 1 else ''}"
+
+
+def bandeau(titre: str, sous: str, puce: str = "") -> None:
+    st.markdown(
+        f'<div class="bandeau"><p class="titre">{html.escape(titre)}'
+        + (f'<span class="puce">{html.escape(puce)}</span>' if puce else "")
+        + f'</p><div class="trait"></div><p class="sous">{html.escape(sous)}</p></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def entete(titre: str, sous: str = "") -> None:
+    st.markdown(
+        f'<div class="entete"><img src="data:image/png;base64,{EMBLEME_B64}" alt="ROTTA">'
+        f'<div><p class="sur">ROTTA · Gestion administrative</p><p class="titre">{html.escape(titre)}</p></div>'
+        + (f'<p class="date">{html.escape(sous)}</p>' if sous else "") + "</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def section(titre: str) -> None:
+    st.markdown(f'<p class="section">{html.escape(titre)}</p>', unsafe_allow_html=True)
+
+
+JOURS = ["LUN", "MAR", "MER", "JEU", "VEN", "SAM", "DIM"]
+MOIS_COURTS = ["JANV", "FÉVR", "MARS", "AVR", "MAI", "JUIN", "JUIL", "AOÛT", "SEPT", "OCT", "NOV", "DÉC"]
+auj = date.today()
+AUJOURDHUI = f"{JOURS[auj.weekday()]} {auj.day} {MOIS_COURTS[auj.month - 1]}"
+
+
+def donnees_mois(tabs: dict) -> pd.DataFrame:
+    morceaux = [t.df.assign(Tableau=t.nom) for t in tabs.values()]
+    return pd.concat(morceaux, ignore_index=True) if morceaux else pd.DataFrame(columns=[C.COL_NOM, "_ligne"])
+
+
+# --------------------------------------------------------------------------- accueil
+if page == "accueil":
+    entete("Accueil", AUJOURDHUI)
+    tout = donnees_mois(du_mois)
+    km = ind.kpis(tout)
+    sal = ind.salaries(tout)
+    avec_bs = int((pd.to_numeric(sal.get(C.COL_BS, pd.Series(dtype=float)), errors="coerce").fillna(0) > 0).sum())
+    avancement = avec_bs / len(sal) * 100 if len(sal) else 0
+    st.markdown(
+        f'''<div class="affiche">
+          <div class="ligne-haut"><span class="tag">CE MOIS-CI</span>
+            <span class="quoi">{html.escape(onglet.upper())}</span><span class="quand">{pluriel(len(du_mois), "entreprise")}</span></div>
+          <div class="corps">
+            <div><p class="petit">ESTIMATION DU MOIS</p><p class="gros">{ind.fmt_eur(km["estimation"], 0)}</p>
+              <p class="detail">{pluriel(km["nb_salaries"], "salarié")} · {ind.fmt_nb(km["heures"], 0)} h ·
+              acomptes {ind.fmt_eur(km["acp"], 0)}</p></div>
+            <div class="droite"><p class="petit">BS FINALISÉS</p><p class="moyen">{avec_bs} / {len(sal)}</p>
+              <p class="detail">indemnités {ind.fmt_eur(km["indemnites"], 0)}</p></div>
+          </div>
+          <div class="barre"><div style="width:{avancement:.0f}%"></div></div>
+        </div>''',
+        unsafe_allow_html=True,
+    )
+    b = st.columns(3)
+    b[0].button("Saisir", icon=":material/edit_note:", on_click=aller, args=("saisie",), width="stretch", type="primary")
+    b[1].button("Tableau de bord", icon=":material/dashboard:", on_click=aller, args=("dash",), width="stretch")
+    b[2].link_button("Google Sheet", classeur.url, icon=":material/open_in_new:", width="stretch")
+
+    section("Entreprises")
+    cols = st.columns(max(2, min(4, len(du_mois))))
+    for i, t in enumerate(du_mois.values()):
+        k = ind.kpis(t.df)
+        with cols[i % len(cols)].container(border=True, key=f"tuile_{i}"):
+            actif = t.nom == nom
+            st.markdown(
+                f'<p class="tuile-nom">{html.escape(t.nom)}{" <span class=\'actif\'>●</span>" if actif else ""}</p>'
+                f'<p class="tuile-chiffre">{ind.fmt_eur(k["estimation"], 0)}</p>'
+                f'<p class="tuile-detail">{pluriel(k["nb_salaries"], "salarié")} · {ind.fmt_nb(k["heures"], 0)} h</p>',
+                unsafe_allow_html=True,
+            )
+            st.button("Ouvrir", key=f"ouvrir_{i}", icon=":material/arrow_forward:", on_click=aller,
+                      args=("dash",), kwargs={"entreprise": t.nom}, type="tertiary")
+
+    section("Mois")
+    ss["pastille_mois"] = onglet
+    st.pills("Mois", onglets, key="pastille_mois", label_visibility="collapsed",
+             on_change=lambda: ss.update(onglet=ss["pastille_mois"] or onglet))
+
+    section("À vérifier")
+    al = ind.alertes(tout)
+    if not al:
+        st.markdown('<div class="carte-info ok"><span class="tag-carte">TOUT EST EN ORDRE</span>'
+                    '<p>Aucun point à vérifier pour ce mois.</p></div>', unsafe_allow_html=True)
+    else:
+        cols = st.columns(2)
+        for i, (niveau, msg) in enumerate(al[:6]):
+            tag = "À CORRIGER" if niveau == "warning" else "À COMPLÉTER"
+            cols[i % 2].markdown(f'<div class="carte-info {niveau}"><span class="tag-carte">{tag}</span>'
+                                 f'<p>{html.escape(msg)}</p></div>', unsafe_allow_html=True)
+        if len(al) > 6:
+            st.caption(f"… et {len(al) - 6} autre(s) point(s) dans le tableau de bord.")
+
+    st.write("")
+    a = st.columns(2)
+    if a[0].button("Nouveau mois", icon=":material/calendar_add_on:", width="stretch"):
+        fenetre_nouveau_mois(onglets, onglet)
+    if a[1].button("Actualiser les données", icon=":material/refresh:", width="stretch"):
+        actualiser()
+
+# --------------------------------------------------------------------------- entreprise
+if page == "entreprise":
+    entete("Entreprise", onglet.upper())
+    st.caption("Choisissez l'entreprise à suivre. Chaque tableau du Google Sheet est traité séparément.")
+    cols = st.columns(2)
+    for i, t in enumerate(du_mois.values()):
+        k = ind.kpis(t.df)
+        with cols[i % 2].container(border=True, key=f"choix_ent_{i}"):
+            st.markdown(
+                f'<p class="tuile-nom">{html.escape(t.nom)}</p>'
+                f'<p class="tuile-chiffre">{pluriel(k["nb_salaries"], "salarié")}</p>'
+                f'<p class="tuile-detail">Estimation {ind.fmt_eur(k["estimation"], 0)} · '
+                f'BS finale {ind.fmt_eur(k["bs_finale"], 0)} · indemnités {ind.fmt_eur(k["indemnites"], 0)}</p>',
+                unsafe_allow_html=True,
+            )
+            actif = t.nom == nom
+            st.button("Sélectionnée" if actif else "Choisir", key=f"ent_{i}", width="stretch",
+                      icon=":material/check:" if actif else ":material/arrow_forward:",
+                      type="primary" if actif else "secondary",
+                      on_click=aller, args=("dash",), kwargs={"entreprise": t.nom})
+
+# --------------------------------------------------------------------------- mois
+if page == "mois":
+    entete("Mois", AUJOURDHUI)
+    if st.button("Nouveau mois", icon=":material/calendar_add_on:", type="primary"):
+        fenetre_nouveau_mois(onglets, onglet)
+    cols = st.columns(3)
+    for i, o in enumerate(reversed(onglets)):
+        tabs_o = {k: t for k, t in tables.items() if t.onglet == o}
+        k = ind.kpis(donnees_mois(tabs_o))
+        with cols[i % 3].container(border=True, key=f"choix_mois_{i}"):
+            st.markdown(
+                f'<p class="tuile-nom">{html.escape(o)}</p>'
+                f'<p class="tuile-chiffre">{ind.fmt_eur(k["estimation"], 0)}</p>'
+                f'<p class="tuile-detail">{pluriel(len(tabs_o), "entreprise")} · '
+                f'{pluriel(k["nb_salaries"], "salarié")}</p>',
+                unsafe_allow_html=True,
+            )
+            actif = o == onglet
+            st.button("Ouvert" if actif else "Ouvrir", key=f"mois_{i}", width="stretch",
+                      icon=":material/check:" if actif else ":material/arrow_forward:",
+                      type="primary" if actif else "secondary", on_click=aller, args=("accueil",), kwargs={"onglet": o})
+
+if page in ("dash", "saisie", "ia"):
+    bandeau(nom, onglet, pluriel(len(table.salaries), "salarié"))
 
 # --------------------------------------------------------------------------- tableau de bord
-with tab_dash:
+if page == "dash":
     df = table.df
     k = ind.kpis(df)
 
@@ -344,7 +596,7 @@ with tab_dash:
                       "Transport", "Indemnités")})
 
 # --------------------------------------------------------------------------- saisie
-with tab_saisie:
+if page == "saisie":
     editables = table.editables
     noms_courts = {C.COL_HJ: "Heures / jour", C.COL_JOURS: "Jours", C.COL_SEM: "Semaines", C.COL_TYPE: "Type"}
     st.caption(
@@ -449,50 +701,51 @@ with tab_saisie:
                 actualiser()
 
 # --------------------------------------------------------------------------- assistant IA
-with tab_ia:
-    if not C.ANTHROPIC_API_KEY:
-        st.info(
-            "Assistant désactivé. Pour l'activer, ajoutez ANTHROPIC_API_KEY dans les secrets. "
-            "Il peut répondre à des questions (« qui a dépassé son estimation ? ») et préparer des "
-            "modifications que vous validez avant écriture."
-        )
-    else:
-        st.caption(
-            "L'assistant lit vos données (envoyées à l'API Anthropic) et propose des modifications ; "
-            "il n'écrit jamais lui-même dans le Google Sheet."
-        )
-        for role, texte in st.session_state["chat"]:
-            st.chat_message(role).write(texte)
+if page == "ia":
+    with st.container():
+        if not C.ANTHROPIC_API_KEY:
+            st.info(
+                "Assistant désactivé. Pour l'activer, ajoutez ANTHROPIC_API_KEY dans les secrets. "
+                "Il peut répondre à des questions (« qui a dépassé son estimation ? ») et préparer des "
+                "modifications que vous validez avant écriture."
+            )
+        else:
+            st.caption(
+                "L'assistant lit vos données (envoyées à l'API Anthropic) et propose des modifications ; "
+                "il n'écrit jamais lui-même dans le Google Sheet."
+            )
+            for role, texte in st.session_state["chat"]:
+                st.chat_message(role).write(texte)
 
-        question = st.chat_input("Ex. : ajoute Martin Dupont dans LIN, Bûcheron, 5 jours de 7 h")
-        if question:
-            import anthropic
+            question = st.chat_input("Ex. : ajoute Martin Dupont dans LIN, Bûcheron, 5 jours de 7 h")
+            if question:
+                import anthropic
 
-            agent = agent_ia.AgentIA(anthropic.Anthropic(api_key=C.ANTHROPIC_API_KEY), tables)
-            st.session_state["chat"].append(("user", question))
-            with st.spinner("Réflexion…"):
-                try:
-                    texte = agent.repondre(st.session_state["api_msgs"], question)
-                except Exception as err:  # noqa: BLE001
-                    texte = f"Erreur lors de l'appel à l'API : {err}"
-            st.session_state["chat"].append(("assistant", texte))
-            st.session_state["propositions"] += agent.propositions
-            st.rerun()
+                agent = agent_ia.AgentIA(anthropic.Anthropic(api_key=C.ANTHROPIC_API_KEY), tables)
+                st.session_state["chat"].append(("user", question))
+                with st.spinner("Réflexion…"):
+                    try:
+                        texte = agent.repondre(st.session_state["api_msgs"], question)
+                    except Exception as err:  # noqa: BLE001
+                        texte = f"Erreur lors de l'appel à l'API : {err}"
+                st.session_state["chat"].append(("assistant", texte))
+                st.session_state["propositions"] += agent.propositions
+                st.rerun()
 
-        if st.session_state["propositions"]:
-            st.subheader("Propositions à valider")
-            for i, p in enumerate(list(st.session_state["propositions"])):
-                a, b, c2 = st.columns([6, 1, 1])
-                a.write(p.resume())
-                if b.button("✅", key=f"ok{i}", help="Appliquer"):
-                    rapport = agent_ia.appliquer(classeur, p)
-                    montrer_rapport(rapport)
-                    if rapport.ok:
+            if st.session_state["propositions"]:
+                st.subheader("Propositions à valider")
+                for i, p in enumerate(list(st.session_state["propositions"])):
+                    a, b, c2 = st.columns([6, 1, 1])
+                    a.write(p.resume())
+                    if b.button("✅", key=f"ok{i}", help="Appliquer"):
+                        rapport = agent_ia.appliquer(classeur, p)
+                        montrer_rapport(rapport)
+                        if rapport.ok:
+                            st.session_state["propositions"].remove(p)
+                            actualiser()
+                    if c2.button("❌", key=f"ko{i}", help="Refuser"):
                         st.session_state["propositions"].remove(p)
-                        actualiser()
-                if c2.button("❌", key=f"ko{i}", help="Refuser"):
-                    st.session_state["propositions"].remove(p)
-                    st.rerun()
-        if st.session_state["chat"] and st.button("Nouvelle conversation"):
-            st.session_state.update(chat=[], api_msgs=[], propositions=[])
-            st.rerun()
+                        st.rerun()
+            if st.session_state["chat"] and st.button("Nouvelle conversation"):
+                st.session_state.update(chat=[], api_msgs=[], propositions=[])
+                st.rerun()
