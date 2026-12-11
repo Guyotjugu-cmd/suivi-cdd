@@ -1,0 +1,104 @@
+"""Envoi de documents (factures, tickets de caisse) vers Google Drive.
+
+Le dépôt passe par un petit script Google Apps Script installé sur le compte Google de
+l'utilisateur (voir drive_script/Code.gs) : les fichiers appartiennent à ce compte et
+restent privés. L'application ne garde aucune copie : le fichier transite en mémoire,
+en HTTPS, protégé par un jeton secret.
+"""
+from __future__ import annotations
+
+import base64
+import re
+import unicodedata
+from datetime import date
+
+import requests
+
+TAILLE_MAX = 20 * 1024 * 1024  # 20 Mo
+EXTENSIONS = ["pdf", "jpg", "jpeg", "png", "heic", "heif", "webp"]
+TYPES_DOCUMENT = ["Facture", "Ticket de caisse", "Note de frais", "Autre"]
+MOIS = ["Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet", "Août", "Septembre", "Octobre",
+        "Novembre", "Décembre"]
+
+
+class ErreurDrive(Exception):
+    pass
+
+
+def type_reel(contenu: bytes) -> str | None:
+    """Type MIME d'après le contenu réel du fichier (et non son nom), ou None s'il n'est pas accepté."""
+    if contenu.startswith(b"%PDF-"):
+        return "application/pdf"
+    if contenu.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if contenu.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if contenu[:4] == b"RIFF" and contenu[8:12] == b"WEBP":
+        return "image/webp"
+    if contenu[4:8] == b"ftyp" and contenu[8:12] in (b"heic", b"heix", b"mif1", b"msf1", b"heif", b"hevc"):
+        return "image/heic"
+    return None
+
+
+EXTENSION_DE = {"application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp",
+                "image/heic": "heic"}
+
+
+def propre(texte: str, longueur: int = 60) -> str:
+    """Texte sûr pour un nom de fichier ou de dossier."""
+    texte = unicodedata.normalize("NFC", str(texte))
+    texte = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", texte)
+    texte = re.sub(r"\s+", " ", texte).strip(" .")
+    return texte[:longueur] or "document"
+
+
+def nom_fichier(jour: date, type_doc: str, entreprise: str, montant: float | None, original: str, mime: str) -> str:
+    base = original.rsplit(".", 1)[0] if "." in original else original
+    morceaux = [jour.isoformat(), propre(type_doc, 30), propre(entreprise, 40)]
+    if montant:
+        morceaux.append(f"{montant:.2f}".replace(".", ",") + " €")
+    morceaux.append(propre(base, 50))
+    return " - ".join(morceaux) + "." + EXTENSION_DE[mime]
+
+
+def chemin(jour: date, entreprise: str) -> list[str]:
+    """Dossiers : Année / 12 - Décembre / Entreprise."""
+    return [str(jour.year), f"{jour.month:02d} - {MOIS[jour.month - 1]}", propre(entreprise, 40)]
+
+
+def verifier(nom: str, contenu: bytes) -> str:
+    """Contrôle taille et type ; renvoie le type MIME réel ou lève ErreurDrive."""
+    if not contenu:
+        raise ErreurDrive(f"« {nom} » est vide.")
+    if len(contenu) > TAILLE_MAX:
+        raise ErreurDrive(f"« {nom} » dépasse 20 Mo.")
+    mime = type_reel(contenu)
+    if mime is None:
+        raise ErreurDrive(f"« {nom} » n'est pas un PDF ni une photo (JPG, PNG, HEIC, WEBP) : refusé.")
+    return mime
+
+
+def _appel(url: str, jeton: str, donnees: dict, delai: int = 60) -> dict:
+    if not url.startswith("https://script.google.com/"):
+        raise ErreurDrive("Adresse du script Drive invalide (elle doit commencer par https://script.google.com/).")
+    try:
+        r = requests.post(url, json={"jeton": jeton, **donnees}, timeout=delai)
+        r.raise_for_status()
+        rep = r.json()
+    except requests.RequestException as e:
+        raise ErreurDrive(f"Google Drive injoignable ({type(e).__name__}).") from e
+    except ValueError as e:
+        raise ErreurDrive("Réponse inattendue du script Drive : vérifiez son déploiement (accès « Tout le monde »).") from e
+    if not rep.get("ok"):
+        raise ErreurDrive(f"Refus du script Drive : {rep.get('erreur', 'erreur inconnue')}.")
+    return rep
+
+
+def deposer(url: str, jeton: str, dossiers: list[str], nom: str, mime: str, contenu: bytes,
+            description: str = "") -> dict:
+    return _appel(url, jeton, {"action": "deposer", "chemin": dossiers, "nom": nom, "type": mime,
+                               "donnees": base64.b64encode(contenu).decode(), "description": description}, 120)
+
+
+def lister(url: str, jeton: str, maxi: int = 15) -> list[dict]:
+    return _appel(url, jeton, {"action": "lister", "max": maxi}).get("fichiers", [])

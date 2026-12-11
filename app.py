@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import base64
 import hmac
+import threading
+import time
 import html
 from datetime import date
 from pathlib import Path
@@ -14,6 +16,7 @@ import pandas as pd
 import streamlit as st
 
 import agent_ia
+import drive
 import config
 import indicateurs as ind
 import logos
@@ -84,7 +87,7 @@ st.markdown(
     .carte-info.ok .tag-carte { color: var(--vert); }
     .carte-info p { margin: 0.2rem 0 0; color: var(--nuit); font-size: 0.95rem; }
     /* Barre d'onglets en bas de l'écran */
-    .st-key-nav { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); width: min(780px, 96vw);
+    .st-key-nav { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); width: min(860px, 97vw);
         z-index: 999990; background: rgba(255, 255, 255, 0.97); backdrop-filter: blur(10px);
         border: 1px solid var(--trait); border-radius: 26px; box-shadow: 0 12px 34px rgba(23, 42, 73, 0.18);
         padding: 7px 8px; }
@@ -133,6 +136,40 @@ st.markdown(
 )
 
 # --------------------------------------------------------------------------- mot de passe
+@st.cache_resource
+def _tentatives() -> dict:
+    """Échecs de connexion, partagés par toutes les sessions (anti force brute)."""
+    return {"echecs": [], "verrou": threading.Lock()}
+
+
+def _bloque() -> float:
+    """Secondes restantes de blocage (10 échecs en 15 min bloquent 15 min), 0 sinon."""
+    t = _tentatives()
+    with t["verrou"]:
+        maintenant = time.time()
+        t["echecs"] = [x for x in t["echecs"] if maintenant - x < 900]
+        return 900 - (maintenant - t["echecs"][-10]) if len(t["echecs"]) >= 10 else 0.0
+
+
+def _echec() -> None:
+    t = _tentatives()
+    with t["verrou"]:
+        t["echecs"].append(time.time())
+    time.sleep(1.5)  # ralentit les essais automatiques
+
+
+if not config.APP_PASSWORD and not config.SANS_MOT_DE_PASSE:
+    st.error("Application verrouillée : aucun mot de passe n'est défini. Ajoutez APP_PASSWORD dans les Secrets.")
+    st.stop()
+
+# Déconnexion automatique après une période sans activité
+_maintenant = time.time()
+if st.session_state.get("connecte") and _maintenant - st.session_state.get("activite", _maintenant) > \
+        config.DELAI_INACTIVITE_MIN * 60:
+    st.session_state.clear()
+    st.session_state["deconnecte_inactivite"] = True
+st.session_state["activite"] = _maintenant
+
 if config.APP_PASSWORD and not st.session_state.get("connecte"):
     st.markdown(
         """<style>
@@ -159,10 +196,18 @@ if config.APP_PASSWORD and not st.session_state.get("connecte"):
         with st.form("form_connexion", border=False):
             mdp = st.text_input("Mot de passe", type="password", placeholder="Votre mot de passe")
             ok = st.form_submit_button("Se connecter", type="primary", width="stretch", icon=":material/lock_open:")
-        if ok:
+        if st.session_state.pop("deconnecte_inactivite", False):
+            st.info(f"Déconnecté après {config.DELAI_INACTIVITE_MIN} minutes d'inactivité.")
+        reste = _bloque()
+        if reste:
+            st.error(f"Trop de tentatives. Réessayez dans {int(reste // 60) + 1} min.")
+        elif ok:
             if hmac.compare_digest(mdp.encode(), config.APP_PASSWORD.encode()):
+                st.session_state.clear()  # nouvelle session propre
                 st.session_state["connecte"] = True
+                st.session_state["activite"] = time.time()
                 st.rerun()
+            _echec()
             st.error("Mot de passe incorrect.")
     st.markdown('<p class="pied-connexion">Accès réservé · ROTTA Gestion administrative</p>', unsafe_allow_html=True)
     st.stop()
@@ -312,6 +357,7 @@ PAGES = [
     ("mois", "Mois", ":material/calendar_month:"),
     ("dash", "Tableau", ":material/dashboard:"),
     ("saisie", "Saisie", ":material/edit_note:"),
+    ("docs", "Documents", ":material/upload_file:"),
     ("ia", "Assistant", ":material/smart_toy:"),
 ]
 with st.container(key="nav"):
@@ -425,6 +471,9 @@ if page == "accueil":
         fenetre_nouveau_mois(onglets, onglet)
     if a[1].button("Actualiser les données", icon=":material/refresh:", width="stretch"):
         actualiser()
+    if config.APP_PASSWORD and st.button("Se déconnecter", icon=":material/logout:", type="tertiary"):
+        st.session_state.clear()
+        st.rerun()
 
 # --------------------------------------------------------------------------- entreprise
 if page == "entreprise":
@@ -468,6 +517,76 @@ if page == "mois":
             st.button("Ouvert" if actif else "Ouvrir", key=f"mois_{i}", width="stretch",
                       icon=":material/check:" if actif else ":material/arrow_forward:",
                       type="primary" if actif else "secondary", on_click=aller, args=("accueil",), kwargs={"onglet": o})
+
+# --------------------------------------------------------------------------- documents (Google Drive)
+if page == "docs":
+    entete("Documents", AUJOURDHUI)
+    if not (C.DRIVE_URL and C.DRIVE_JETON):
+        st.markdown(
+            '<div class="carte-info info"><span class="tag-carte">GOOGLE DRIVE NON RELIÉ</span>'
+            "<p>Pour envoyer vos factures et tickets sur votre Drive, installez le script ROTTA sur votre compte "
+            "Google puis ajoutez <b>DRIVE_URL</b> et <b>DRIVE_JETON</b> dans les Secrets de l'application "
+            "(voir le guide).</p></div>",
+            unsafe_allow_html=True,
+        )
+    else:
+        st.caption("Les fichiers sont envoyés directement dans votre Google Drive, dossier « ROTTA – Comptabilité », "
+                   "rangés par année, mois et entreprise. L'application n'en garde aucune copie.")
+        ss.setdefault("depot_n", 0)
+        with st.container(border=True, key="choix_depot"):
+            type_doc = st.segmented_control("Type de document", drive.TYPES_DOCUMENT, default="Facture",
+                                            key="type_doc") or "Facture"
+            c1, c2, c3 = st.columns([2, 1.3, 1.2])
+            entreprises = list(dict.fromkeys([t.nom for t in tables.values()] + ["ROTTA", "Autre"]))
+            ent = c1.selectbox("Entreprise", entreprises,
+                               index=entreprises.index(nom) if nom in entreprises else 0, accept_new_options=True)
+            jour = c2.date_input("Date du document", value=date.today(), format="DD/MM/YYYY")
+            montant = c3.number_input("Montant TTC (€)", min_value=0.0, step=0.01, value=None,
+                                      placeholder="facultatif")
+            note = st.text_input("Note (facultatif)", placeholder="Ex. : carburant tracteur, fournisseur…",
+                                 max_chars=300)
+            fichiers = st.file_uploader("Fichiers (PDF ou photos, 20 Mo max chacun)", type=drive.EXTENSIONS,
+                                        accept_multiple_files=True, key=f"depot_{ss['depot_n']}")
+            envoyer = st.button("Envoyer sur le Drive", icon=":material/cloud_upload:", type="primary",
+                                width="stretch", disabled=not fichiers)
+        if envoyer and fichiers:
+            envoyes, erreurs = [], []
+            with st.spinner("Envoi vers Google Drive…"):
+                for f in fichiers:
+                    try:
+                        contenu = f.getvalue()
+                        mime = drive.verifier(f.name, contenu)
+                        nom_f = drive.nom_fichier(jour, type_doc, ent, montant, f.name, mime)
+                        rep = drive.deposer(C.DRIVE_URL, C.DRIVE_JETON, drive.chemin(jour, ent), nom_f, mime, contenu,
+                                            description=f"{type_doc} · {ent}" + (f" · {note}" if note else ""))
+                        envoyes.append((rep.get("nom", nom_f), rep.get("url", "")))
+                    except drive.ErreurDrive as err:
+                        erreurs.append(str(err))
+            ss["depot_resultat"] = (envoyes, erreurs)
+            if envoyes:
+                ss["depot_n"] += 1  # vide la zone de dépôt
+            st.rerun()
+        envoyes, erreurs = ss.pop("depot_resultat", ([], []))
+        for nom_f, url in envoyes:
+            st.success(f"Envoyé : [{nom_f}]({url})", icon=":material/check_circle:")
+        for err in erreurs:
+            st.error(err, icon=":material/error:")
+
+        section("Derniers documents")
+        if st.button("Afficher les derniers documents", icon=":material/folder_open:"):
+            try:
+                ss["derniers_docs"] = drive.lister(C.DRIVE_URL, C.DRIVE_JETON, 15)
+            except drive.ErreurDrive as err:
+                st.error(str(err))
+        for d in ss.get("derniers_docs", []):
+            quand = str(d.get("date", ""))[:10]
+            st.markdown(
+                f'<div class="carte-info info"><span class="tag-carte">{html.escape(d.get("dossier", "") or "DRIVE")}'
+                f'</span><p><a href="{html.escape(d.get("url", ""), quote=True)}" target="_blank" rel="noopener">'
+                f'{html.escape(d.get("nom", ""))}</a> · {html.escape(quand)}</p></div>',
+                unsafe_allow_html=True,
+            )
+
 
 if page in ("dash", "saisie", "ia"):
     bandeau(nom, onglet, pluriel(len(table.salaries), "salarié"))

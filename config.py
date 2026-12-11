@@ -65,6 +65,15 @@ APP_PASSWORD = _reglage("APP_PASSWORD")
 ANTHROPIC_API_KEY = _reglage("ANTHROPIC_API_KEY")
 ANTHROPIC_MODEL = _reglage("ANTHROPIC_MODEL", "claude-sonnet-5-5")
 
+# Google Drive (dépôt des factures et tickets) : adresse du script Apps Script et son jeton secret.
+DRIVE_URL = _reglage("DRIVE_URL", "")
+DRIVE_JETON = _reglage("DRIVE_JETON", "")
+
+# Déconnexion automatique après ce nombre de minutes sans activité.
+DELAI_INACTIVITE_MIN = int(_reglage("DELAI_INACTIVITE_MIN", "30") or 30)
+# Utilisation locale sans mot de passe (à ne jamais activer en ligne).
+SANS_MOT_DE_PASSE = _reglage("AUTORISER_SANS_MOT_DE_PASSE", "") == "1"
+
 # Logo de la barre latérale : vide = logo ROTTA intégré (logos.py), ou une adresse https://...
 LOGO_URL = _reglage("LOGO_URL", "")
 
