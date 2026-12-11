@@ -96,6 +96,12 @@ C = config
 EUROS = C.COLONNES_EUROS
 
 
+AIDE_COLONNES = {C.COL_GD: "Indemnité de grand déplacement", C.COL_R: "Indemnité de repas",
+                 C.COL_GD_R: "Grand déplacement + repas", C.COL_TRANSPORT: "Indemnité de transport"}
+# Grand déplacement, Repas, Transport (palette vérifiée : lisible aussi pour les daltoniens).
+COULEURS_GRAPHE = ["#B07A1E", "#257DE0", "#00A888"]
+
+
 def config_colonnes(colonnes: list[str], editables: list[str] | None = None, types: list[str] | None = None) -> dict:
     """Formats d'affichage : euros, heures, noms courts."""
     editables = editables or []
@@ -108,7 +114,8 @@ def config_colonnes(colonnes: list[str], editables: list[str] | None = None, typ
         elif col == C.COL_CONTRAT:
             cfg[col] = st.column_config.TextColumn("En contrat", width="small")
         elif col in EUROS:
-            cfg[col] = st.column_config.NumberColumn(col, format="euro", width=110, step=0.01)
+            cfg[col] = st.column_config.NumberColumn(col, format="euro", width=110, step=0.01,
+                                                     help=AIDE_COLONNES.get(col))
         elif col == C.COL_JOURS:
             cfg[col] = st.column_config.NumberColumn("Jours", format="%g", min_value=0, step=0.5)
         elif col == C.COL_HJ:
@@ -195,12 +202,13 @@ with tab_dash:
     c[0].metric("Salariés", k["nb_salaries"], sous, delta_color="off", delta_arrow="off", border=True)
     c[1].metric("Heures", ind.fmt_nb(k["heures"]) + " h", border=True)
     c[2].metric("Acomptes", ind.fmt_eur(k["acp"], 0), border=True)
-    c[3].metric("Estimation", ind.fmt_eur(k["estimation"], 0), border=True)
+    c[3].metric("Indemnités", ind.fmt_eur(k["indemnites"], 0), border=True,
+                help="Grand déplacement + Repas + Transport")
     c = st.columns(4)
-    c[0].metric("Net versé", ind.fmt_eur(k["net_verse"], 0), border=True)
-    c[1].metric("BS finale", ind.fmt_eur(k["bs_finale"], 0), border=True)
-    c[2].metric("Écart est. − BS", ind.fmt_eur(k["ecart"], 0), border=True)
-    c[3].metric("Coût / heure", ind.fmt_eur(k["cout_heure"]), border=True)
+    c[0].metric("Estimation", ind.fmt_eur(k["estimation"], 0), border=True)
+    c[1].metric("Net versé", ind.fmt_eur(k["net_verse"], 0), border=True)
+    c[2].metric("BS finale", ind.fmt_eur(k["bs_finale"], 0), border=True)
+    c[3].metric("Écart est. − BS", ind.fmt_eur(k["ecart"], 0), border=True)
 
     al = ind.alertes(df)
     if al:
@@ -208,46 +216,104 @@ with tab_dash:
             for niveau, msg in al:
                 (st.warning if niveau == "warning" else st.info)(msg, icon=":material/info:")
 
-    st.markdown("#### Salariés")
-    colonnes = [x for x in C.COLONNES_PRINCIPALES if x in table.colonnes]
-    if C.COL_CONTRAT in table.colonnes:
-        colonnes.append(C.COL_CONTRAT)
-    detail = ind.salaries(df).copy()
-    for col in colonnes:  # cases vides affichées 0 plutôt que « None »
-        if pd.api.types.is_float_dtype(detail[col]):
-            detail[col] = detail[col].fillna(0.0)
-    if detail.empty:
-        st.caption("Aucun salarié dans ce tableau pour l'instant.")
-    else:
-        st.dataframe(detail[colonnes], hide_index=True, width="stretch",
-                     column_config=config_colonnes(colonnes))
+    vide_msg = "Aucun salarié dans ce tableau pour l'instant."
+    EUR = lambda *cols: {x: st.column_config.NumberColumn(format="euro") for x in cols}  # noqa: E731
+    noms_onglets = [":material/groups: Salariés", ":material/schedule: Heures", ":material/payments: Paie",
+                    ":material/local_shipping: Indemnités"]
+    if len(du_mois) > 1:
+        noms_onglets.append(":material/domain: Entreprises")
+    sous_onglets = st.tabs(noms_onglets)
 
-    g1, g2 = st.columns(2)
-    with g1:
-        st.markdown("#### Par type de salarié")
-        pt = ind.par_type(df)
-        if pt.empty:
-            st.caption("Pas encore de données.")
+    with sous_onglets[0]:  # ------------------------------------------- Salariés
+        colonnes = [x for x in C.COLONNES_PRINCIPALES if x in table.colonnes]
+        if C.COL_CONTRAT in table.colonnes:
+            colonnes.append(C.COL_CONTRAT)
+        detail = ind.salaries(df).copy()
+        for col in colonnes:  # cases vides affichées 0 plutôt que « None »
+            if pd.api.types.is_float_dtype(detail[col]):
+                detail[col] = detail[col].fillna(0.0)
+        if detail.empty:
+            st.caption(vide_msg)
         else:
-            st.dataframe(pt, hide_index=True, width="stretch", column_config={
+            st.dataframe(detail[colonnes], hide_index=True, width="stretch",
+                         column_config=config_colonnes(colonnes))
+            st.markdown("##### Par type de salarié")
+            st.dataframe(ind.par_type(df), hide_index=True, width="stretch", column_config={
+                "Heures": st.column_config.NumberColumn(format="%g h"), **EUR("Estimation", "Net versé", "BS finale")})
+
+    with sous_onglets[1]:  # ------------------------------------------- Heures
+        h = ind.heures(df)
+        if h.empty:
+            st.caption(vide_msg)
+        else:
+            c = st.columns(3)
+            c[0].metric("Heures", ind.fmt_nb(k["heures"]) + " h", border=True)
+            c[1].metric("Jours travaillés", ind.fmt_nb(k["jours"]), border=True)
+            c[2].metric("Coût / heure", ind.fmt_eur(k["cout_heure"]), border=True,
+                        help="Total estimation ÷ heures")
+            st.bar_chart(h, x=C.COL_NOM, y="Heures", horizontal=True, sort="-Heures",
+                         color=COULEURS_GRAPHE[0], x_label="Heures", y_label="", height=max(160, 36 * len(h)))
+            st.dataframe(h, hide_index=True, width="stretch", column_config={
+                C.COL_NOM: st.column_config.TextColumn("Salarié", pinned=True),
                 "Heures": st.column_config.NumberColumn(format="%g h"),
-                **{x: st.column_config.NumberColumn(format="euro") for x in ("Estimation", "Net versé", "BS finale")}})
-    with g2:
-        st.markdown("#### Écart estimation / BS finale")
-        e = ind.ecarts(df)
-        if e.empty:
-            st.caption("Aucun BS final renseigné pour l'instant.")
+                **{x: st.column_config.NumberColumn(format="%g") for x in ("Jours", "Heures / jour", "Semaines")}})
+
+    with sous_onglets[2]:  # ------------------------------------------- Paie
+        p = ind.paie(df)
+        if p.empty:
+            st.caption(vide_msg)
         else:
-            st.dataframe(e, hide_index=True, width="stretch", column_config={
-                "Écart %": st.column_config.NumberColumn(format="%+.1f %%"),
-                **{x: st.column_config.NumberColumn(format="euro") for x in ("Estimation", "BS finale", "Écart")}})
+            c = st.columns(4)
+            c[0].metric("Acomptes", ind.fmt_eur(k["acp"], 0), border=True)
+            c[1].metric("Estimation", ind.fmt_eur(k["estimation"], 0), border=True)
+            c[2].metric("BS finale", ind.fmt_eur(k["bs_finale"], 0), border=True)
+            c[3].metric("Reste à verser", ind.fmt_eur(k["bs_finale"] - k["acp"], 0), border=True,
+                        help="BS finale − acomptes")
+            st.dataframe(p, hide_index=True, width="stretch", column_config={
+                C.COL_NOM: st.column_config.TextColumn("Salarié", pinned=True),
+                **EUR("Acomptes", "Estimation", "Net versé", "BS finale", "Reste (BS − acomptes)")})
+            st.markdown("##### Écart estimation / BS finale")
+            e = ind.ecarts(df)
+            if e.empty:
+                st.caption("Aucun BS final renseigné pour l'instant.")
+            else:
+                st.dataframe(e, hide_index=True, width="stretch", column_config={
+                    "Écart %": st.column_config.NumberColumn(format="%+.1f %%"), **EUR("Estimation", "BS finale", "Écart")})
+
+    with sous_onglets[3]:  # ------------------------------------------- Indemnités
+        manquantes = [x for x in (C.COL_GD, C.COL_R, C.COL_TRANSPORT) if x not in table.colonnes]
+        if manquantes:
+            st.caption(f"Colonne(s) introuvable(s) dans ce tableau : {', '.join(manquantes)}.")
+        ie = ind.indemnites(df)
+        if ie.empty:
+            st.caption(vide_msg)
+        else:
+            c = st.columns(4)
+            c[0].metric("Gd déplacement", ind.fmt_eur(k["gd"], 0), border=True, help="Grand déplacement (colonne GD)")
+            c[1].metric("Repas", ind.fmt_eur(k["repas"], 0), border=True, help="Colonne R")
+            c[2].metric("Transport", ind.fmt_eur(k["transport"], 0), border=True)
+            part = k["indemnites"] / k["estimation"] * 100 if k["estimation"] else 0
+            c[3].metric("Total indemnités", ind.fmt_eur(k["indemnites"], 0), f"{ind.fmt_nb(part)} % de l'estimation",
+                        delta_color="off", delta_arrow="off", border=True)
+            graphe = ie[ie["Total indemnités"] > 0]
+            if not graphe.empty:
+                st.markdown("##### Indemnités par salarié")
+                st.bar_chart(graphe, x=C.COL_NOM, y=["Grand déplacement", "Repas", "Transport"],
+                             color=COULEURS_GRAPHE, horizontal=True, sort="-Total indemnités",
+                             x_label="€", y_label="", height=max(180, 40 * len(graphe) + 60))
+            st.dataframe(ie, hide_index=True, width="stretch", column_config={
+                C.COL_NOM: st.column_config.TextColumn("Salarié", pinned=True),
+                "Jours": st.column_config.NumberColumn(format="%g"),
+                "% estimation": st.column_config.NumberColumn(format="%.1f %%"),
+                **EUR("Grand déplacement", "Repas", "GD + R", "Transport", "Total indemnités")})
 
     if len(du_mois) > 1:
-        st.markdown(f"#### Toutes les entreprises – {onglet}")
-        st.dataframe(ind.par_entreprise(du_mois), hide_index=True, width="stretch", column_config={
-            "Heures": st.column_config.NumberColumn(format="%g h"),
-            **{x: st.column_config.NumberColumn(format="euro")
-               for x in ("Acomptes", "Estimation", "Net versé", "BS finale")}})
+        with sous_onglets[4]:  # --------------------------------------- Entreprises
+            st.markdown(f"##### Toutes les entreprises – {onglet}")
+            st.dataframe(ind.par_entreprise(du_mois), hide_index=True, width="stretch", column_config={
+                "Heures": st.column_config.NumberColumn(format="%g h"),
+                **EUR("Acomptes", "Estimation", "Net versé", "BS finale", "Grand déplacement", "Repas",
+                      "Transport", "Indemnités")})
 
 # --------------------------------------------------------------------------- saisie
 with tab_saisie:

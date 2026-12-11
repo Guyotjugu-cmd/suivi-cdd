@@ -14,13 +14,56 @@ def _num(df: pd.DataFrame, col: str) -> pd.Series:
 
 
 def salaries(df: pd.DataFrame) -> pd.DataFrame:
-    return df[~df[config.COL_NOM].map(vide)]
+    return df[~df[config.COL_NOM].map(vide).astype(bool)]
 
 
 def en_contrat(df: pd.DataFrame) -> pd.Series:
     if config.COL_CONTRAT not in df.columns:
         return pd.Series(False, index=df.index)
     return df[config.COL_CONTRAT].map(lambda v: norm(v) == "oui").astype(bool)
+
+
+def _gd_r(df: pd.DataFrame) -> pd.Series:
+    """GD + R : la colonne du Sheet si elle existe, sinon GD + R recalculé."""
+    if config.COL_GD_R in df.columns:
+        return _num(df, config.COL_GD_R)
+    return _num(df, config.COL_GD) + _num(df, config.COL_R)
+
+
+def indemnites(df: pd.DataFrame) -> pd.DataFrame:
+    """Détail des indemnités (grand déplacement, repas, transport) par salarié."""
+    s = salaries(df)
+    out = pd.DataFrame({
+        config.COL_NOM: s[config.COL_NOM],
+        "Jours": _num(s, config.COL_JOURS),
+        "Grand déplacement": _num(s, config.COL_GD),
+        "Repas": _num(s, config.COL_R),
+        "GD + R": _gd_r(s),
+        "Transport": _num(s, config.COL_TRANSPORT),
+    })
+    if "Tableau" in s.columns:
+        out.insert(0, "Tableau", s["Tableau"])
+    out["Total indemnités"] = out["GD + R"] + out["Transport"]
+    est = _num(s, config.COL_EST)
+    out["% estimation"] = (out["Total indemnités"] / est.where(est > 0) * 100).round(1)
+    return out.sort_values("Total indemnités", ascending=False)
+
+
+def heures(df: pd.DataFrame) -> pd.DataFrame:
+    s = salaries(df)
+    out = pd.DataFrame({config.COL_NOM: s[config.COL_NOM], "Jours": _num(s, config.COL_JOURS),
+                        "Heures / jour": _num(s, config.COL_HJ), "Heures": _num(s, config.COL_HEURES),
+                        "Semaines": _num(s, config.COL_SEM)})
+    return out.sort_values("Heures", ascending=False)
+
+
+def paie(df: pd.DataFrame) -> pd.DataFrame:
+    s = salaries(df)
+    out = pd.DataFrame({config.COL_NOM: s[config.COL_NOM], "Acomptes": _num(s, config.COL_ACP),
+                        "Estimation": _num(s, config.COL_EST), "Net versé": _num(s, config.COL_NET),
+                        "BS finale": _num(s, config.COL_BS)})
+    out["Reste (BS − acomptes)"] = out["BS finale"] - out["Acomptes"]
+    return out.sort_values("BS finale", ascending=False)
 
 
 def kpis(df: pd.DataFrame) -> dict:
@@ -38,8 +81,11 @@ def kpis(df: pd.DataFrame) -> dict:
         "net_verse": float(_num(s, config.COL_NET).sum()),
         "bs_finale": float(bs),
         "ecart": float(estimation - bs),
+        "gd": float(_num(s, config.COL_GD).sum()),
+        "repas": float(_num(s, config.COL_R).sum()),
         "transport": float(_num(s, config.COL_TRANSPORT).sum()),
-        "gd_r": float(_num(s, config.COL_GD_R).sum()),
+        "gd_r": float(_gd_r(s).sum()),
+        "indemnites": float((_gd_r(s) + _num(s, config.COL_TRANSPORT)).sum()),
         "cout_heure": float(estimation / heures) if heures else 0.0,
     }
 
@@ -79,7 +125,8 @@ def par_entreprise(tables: dict) -> pd.DataFrame:
         k = kpis(t.df)
         lignes.append({"Entreprise": t.nom, "Salariés": k["nb_salaries"], "Heures": k["heures"],
                        "Acomptes": k["acp"], "Estimation": k["estimation"], "Net versé": k["net_verse"],
-                       "BS finale": k["bs_finale"]})
+                       "BS finale": k["bs_finale"], "Grand déplacement": k["gd"], "Repas": k["repas"],
+                       "Transport": k["transport"], "Indemnités": k["indemnites"]})
     df = pd.DataFrame(lignes)
     if len(df) > 1:
         tot = df.drop(columns=["Entreprise"]).sum()

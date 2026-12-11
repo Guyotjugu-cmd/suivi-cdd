@@ -102,15 +102,20 @@ ALIAS_ENTETES = {
     COL_HEURES: ["Heures total", "Total heures"],
     COL_BS: ["BS Finale", "Total BS Final"],
     COL_SEM: ["Nombre de semaines travaillées"],
+    COL_GD: ["Grand déplacement", "Grand deplacement", "Indemnité GD"],
+    COL_R: ["Repas", "Indemnité repas"],
+    COL_GD_R: ["GD+R", "GD et R"],
+    COL_TRANSPORT: ["Indemnité transport", "Indemnité de transport", "Transports"],
 }
 
 # Colonnes que l'application a le droit de MODIFIER (celles que vous saisissez à la main).
-# Toutes les autres (Heure total, GD, R, Total Estimation, Net versé...) sont lues mais
+# Toutes les autres (Heure total, GD, R, Total Estimation...) sont lues mais
 # jamais modifiées. Par sécurité, l'application refuse aussi d'écraser une formule.
 COLONNES_EDITABLES = [COL_NOM, COL_TYPE, COL_ACP, COL_JOURS, COL_HJ, COL_NET, COL_BS, COL_SEM]
 
 # Colonnes affichées par défaut dans la saisie et le détail (les autres sur demande).
-COLONNES_PRINCIPALES = [COL_NOM, COL_TYPE, COL_ACP, COL_JOURS, COL_HJ, COL_HEURES, COL_EST, COL_NET, COL_BS, COL_SEM]
+COLONNES_PRINCIPALES = [COL_NOM, COL_TYPE, COL_ACP, COL_JOURS, COL_HJ, COL_HEURES, COL_GD, COL_R, COL_GD_R,
+                        COL_TRANSPORT, COL_EST, COL_NET, COL_BS, COL_SEM]
 
 # Colonnes en euros (pour l'affichage).
 COLONNES_EUROS = {COL_ACP, COL_TAUX, COL_GD, COL_R, COL_GD_R, COL_TRANSPORT, COL_EST, COL_NET, COL_BS}
