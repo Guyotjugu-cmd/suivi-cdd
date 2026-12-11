@@ -21,6 +21,7 @@ import drive
 import config
 import indicateurs as ind
 import logos
+import scan
 import sheets
 
 st.set_page_config(page_title="ROTTA · Suivi CDD", page_icon=logos.EMBLEME, layout="wide",
@@ -608,23 +609,68 @@ if page == "docs":
             if d2.button("Changer de dossier", icon=":material/drive_folder_upload:", width="stretch"):
                 ss["pile_dossiers"] = []
                 fenetre_dossier(str(ent))
-            fichiers = st.file_uploader("Fichiers (PDF ou photos, 20 Mo max chacun)", type=drive.EXTENSIONS,
-                                        accept_multiple_files=True, key=f"depot_{ss['depot_n']}")
-            envoyer = st.button("Envoyer sur le Drive", icon=":material/cloud_upload:", type="primary",
-                                width="stretch", disabled=not fichiers)
-        if envoyer and fichiers:
+            mode = st.segmented_control("Comment ajouter le document ?", ["Fichier", "Scanner"], default="Fichier",
+                                        key="mode_depot", format_func=lambda m: {"Fichier": "📎 Fichier",
+                                                                                 "Scanner": "📷 Scanner"}[m]) or "Fichier"
+            a_envoyer = []  # (nom d'origine, contenu)
+            if mode == "Fichier":
+                fichiers = st.file_uploader("Fichiers (PDF ou photos, 20 Mo max chacun)", type=drive.EXTENSIONS,
+                                            accept_multiple_files=True, key=f"depot_{ss['depot_n']}")
+                a_envoyer = [(f.name, f.getvalue()) for f in fichiers or []]
+                libelle = "Envoyer sur le Drive"
+            else:
+                st.markdown(
+                    "<p class='tuile-detail'>Touchez « Browse files » puis <b>Prendre une photo</b> : une photo par page. "
+                    "Posez le ticket à plat sur un fond foncé, bien éclairé. Les bords sont détectés et le document "
+                    "est redressé automatiquement, puis tout est réuni en un seul PDF.</p>", unsafe_allow_html=True)
+                photos = st.file_uploader("Pages à scanner", type=["jpg", "jpeg", "png", "heic", "heif", "webp"],
+                                          accept_multiple_files=True, key=f"scan_{ss['depot_n']}")
+                o1, o2 = st.columns([2, 1.2], vertical_alignment="bottom")
+                rendu = o1.segmented_control("Rendu", scan.RENDUS, default=scan.RENDUS[0], key="scan_rendu") \
+                    or scan.RENDUS[0]
+                recadrer = o2.toggle("Recadrage auto", value=True, key="scan_recadrer")
+                if photos:
+                    memo = ss.setdefault("scan_memo", {})
+                    pages, avertis = [], []
+                    with st.spinner("Traitement des pages…"):
+                        for i, ph in enumerate(photos, 1):
+                            contenu = ph.getvalue()
+                            if len(contenu) > drive.TAILLE_MAX:
+                                avertis.append(f"Page {i} : photo trop lourde (20 Mo max).")
+                                continue
+                            cle = (hashlib.sha256(contenu).hexdigest(), rendu, recadrer)
+                            if cle not in memo:
+                                try:
+                                    memo[cle] = scan.traiter(contenu, rendu, recadrer)
+                                except scan.ErreurScan as err:
+                                    avertis.append(f"Page {i} : {err}")
+                                    continue
+                            page, detecte = memo[cle]
+                            pages.append(page)
+                            if recadrer and not detecte:
+                                avertis.append(f"Page {i} : bords du document non trouvés, photo gardée entière.")
+                    for a in avertis:
+                        st.caption("⚠️ " + a)
+                    if pages:
+                        cols = st.columns(5)
+                        for i, page in enumerate(pages):
+                            cols[i % len(cols)].image(scan.apercu(page), caption=f"Page {i + 1}", width="stretch")
+                        a_envoyer = [("scan.pdf", scan.en_pdf(pages))]
+                libelle = "Envoyer le scan (PDF)"
+            envoyer = st.button(libelle, icon=":material/cloud_upload:", type="primary",
+                                width="stretch", disabled=not a_envoyer)
+        if envoyer and a_envoyer:
             envoyes, erreurs = [], []
             with st.spinner("Envoi vers Google Drive…"):
                 deja = ss.setdefault("deja_envoyes", set())
-                for f in fichiers:
+                for nom_origine, contenu in a_envoyer:
                     try:
-                        contenu = f.getvalue()
                         empreinte = hashlib.sha256(contenu).hexdigest() + str(ent)
                         if empreinte in deja:
-                            erreurs.append(f"« {f.name} » a déjà été envoyé pour {ent} : ignoré (pas de doublon).")
+                            erreurs.append(f"« {nom_origine} » a déjà été envoyé pour {ent} : ignoré (pas de doublon).")
                             continue
-                        mime = drive.verifier(f.name, contenu)
-                        nom_f = drive.nom_fichier(jour, type_doc, ent, montant, f.name, mime)
+                        mime = drive.verifier(nom_origine, contenu)
+                        nom_f = drive.nom_fichier(jour, type_doc, ent, montant, nom_origine, mime)
                         rep = drive.deposer(C.DRIVE_URL, C.DRIVE_JETON, drive.chemin(jour, ent), nom_f, mime, contenu,
                                             description=f"{type_doc} · {ent}" + (f" · {note}" if note else ""),
                                             entreprise=ent, jour=jour)
@@ -635,6 +681,7 @@ if page == "docs":
             ss["depot_resultat"] = (envoyes, erreurs)
             if envoyes:
                 ss["depot_n"] += 1  # vide la zone de dépôt
+                ss.pop("scan_memo", None)  # efface les pages scannées de la mémoire
             st.rerun()
         envoyes, erreurs = ss.pop("depot_resultat", ([], []))
         for nom_f, url in envoyes:
