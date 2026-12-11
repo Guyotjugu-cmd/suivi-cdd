@@ -95,10 +95,26 @@ def _appel(url: str, jeton: str, donnees: dict, delai: int = 60) -> dict:
 
 
 def deposer(url: str, jeton: str, dossiers: list[str], nom: str, mime: str, contenu: bytes,
-            description: str = "") -> dict:
+            description: str = "", entreprise: str = "") -> dict:
     return _appel(url, jeton, {"action": "deposer", "chemin": dossiers, "nom": nom, "type": mime,
+                               "entreprise": entreprise,
                                "donnees": base64.b64encode(contenu).decode(), "description": description}, 120)
 
 
 def lister(url: str, jeton: str, maxi: int = 15) -> list[dict]:
     return _appel(url, jeton, {"action": "lister", "max": maxi}).get("fichiers", [])
+
+
+def dossiers(url: str, jeton: str, parent: str = "") -> dict:
+    """Sous-dossiers de `parent` (vide = Mon Drive + dossiers partagés avec moi)."""
+    return _appel(url, jeton, {"action": "dossiers", "parent": parent})
+
+
+def choisir(url: str, jeton: str, entreprise: str, id_dossier: str) -> dict:
+    """Mémorise le dossier de destination d'une entreprise (id vide = dossier par défaut)."""
+    return _appel(url, jeton, {"action": "choisir", "entreprise": entreprise, "id": id_dossier}).get("choix", {})
+
+
+def config(url: str, jeton: str) -> dict:
+    """Dossiers choisis : {ENTREPRISE: {id, nom, entreprise}}."""
+    return _appel(url, jeton, {"action": "config"}).get("choix", {})

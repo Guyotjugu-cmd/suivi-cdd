@@ -5,6 +5,7 @@ Lancement :  streamlit run app.py
 from __future__ import annotations
 
 import base64
+import hashlib
 import hmac
 import threading
 import time
@@ -530,8 +531,58 @@ if page == "docs":
             unsafe_allow_html=True,
         )
     else:
-        st.caption("Les fichiers sont envoyés directement dans votre Google Drive, dossier « ROTTA – Comptabilité », "
-                   "rangés par année, mois et entreprise. L'application n'en garde aucune copie.")
+        st.caption("Les fichiers sont envoyés directement dans le dossier Google Drive de l'entreprise choisie, "
+                   "rangés par année et par mois. L'application n'en garde aucune copie.")
+        if "drive_config" not in ss:
+            try:
+                ss["drive_config"] = drive.config(C.DRIVE_URL, C.DRIVE_JETON)
+            except drive.ErreurDrive as err:
+                st.error(str(err))
+                ss["drive_config"] = {}
+        config_drive = ss["drive_config"]
+
+        @st.dialog("Choisir le dossier Drive", width="large")
+        def fenetre_dossier(entreprise: str) -> None:
+            pile = ss.setdefault("pile_dossiers", [])
+            try:
+                rep = drive.dossiers(C.DRIVE_URL, C.DRIVE_JETON, pile[-1]["id"] if pile else "")
+            except drive.ErreurDrive as err:
+                st.error(str(err))
+                return
+            st.caption(f"Dossier où ranger les documents de « {entreprise} ». Ils y seront classés par année et par mois.")
+            st.markdown("**" + " › ".join(["Drive"] + [html.escape(p["nom"]) for p in pile]) + "**")
+            haut = st.columns(2)
+            if pile:
+                haut[0].button("Remonter", icon=":material/arrow_upward:", width="stretch",
+                               on_click=lambda: ss["pile_dossiers"].pop())
+                if haut[1].button(f"Utiliser ce dossier", icon=":material/check:", type="primary", width="stretch"):
+                    try:
+                        ss["drive_config"] = drive.choisir(C.DRIVE_URL, C.DRIVE_JETON, entreprise, pile[-1]["id"])
+                    except drive.ErreurDrive as err:
+                        st.error(str(err))
+                        return
+                    ss.pop("pile_dossiers", None)
+                    st.rerun()
+            sous = rep.get("sous", [])
+            if not sous:
+                st.caption("Aucun sous-dossier ici.")
+            groupes = [("", sous)] if pile else [("Mon Drive", [d for d in sous if not d.get("partage")]),
+                                                  ("Partagés avec moi", [d for d in sous if d.get("partage")])]
+            for titre, liste in groupes:
+                if titre and liste:
+                    st.markdown(f"<p class='tuile-detail' style='margin-top:.6rem'>{titre.upper()}</p>",
+                                unsafe_allow_html=True)
+                for d in liste:
+                    st.button(d["nom"], key=f"dossier_{d['id']}", icon=":material/folder:", width="stretch",
+                              on_click=lambda d=d: ss["pile_dossiers"].append({"id": d["id"], "nom": d["nom"]}))
+            if config_drive.get(entreprise.strip().upper()):
+                st.divider()
+                if st.button("Revenir au dossier par défaut (ROTTA – Comptabilité)", type="tertiary",
+                             icon=":material/restart_alt:"):
+                    ss["drive_config"] = drive.choisir(C.DRIVE_URL, C.DRIVE_JETON, entreprise, "")
+                    ss.pop("pile_dossiers", None)
+                    st.rerun()
+
         ss.setdefault("depot_n", 0)
         with st.container(border=True, key="choix_depot"):
             type_doc = st.segmented_control("Type de document", drive.TYPES_DOCUMENT, default="Facture",
@@ -545,6 +596,16 @@ if page == "docs":
                                       placeholder="facultatif")
             note = st.text_input("Note (facultatif)", placeholder="Ex. : carburant tracteur, fournisseur…",
                                  max_chars=300)
+            choix = config_drive.get(str(ent).strip().upper())
+            d1, d2 = st.columns([3, 1.2], vertical_alignment="center")
+            d1.markdown(
+                "<p class='tuile-detail'>DOSSIER DE DESTINATION</p><p style='margin:0;font-weight:600'>📂 "
+                + (html.escape(choix["nom"]) + " › année › mois" if choix
+                   else "ROTTA – Comptabilité › année › mois › " + html.escape(str(ent)))
+                + "</p>", unsafe_allow_html=True)
+            if d2.button("Changer de dossier", icon=":material/drive_folder_upload:", width="stretch"):
+                ss["pile_dossiers"] = []
+                fenetre_dossier(str(ent))
             fichiers = st.file_uploader("Fichiers (PDF ou photos, 20 Mo max chacun)", type=drive.EXTENSIONS,
                                         accept_multiple_files=True, key=f"depot_{ss['depot_n']}")
             envoyer = st.button("Envoyer sur le Drive", icon=":material/cloud_upload:", type="primary",
@@ -552,14 +613,21 @@ if page == "docs":
         if envoyer and fichiers:
             envoyes, erreurs = [], []
             with st.spinner("Envoi vers Google Drive…"):
+                deja = ss.setdefault("deja_envoyes", set())
                 for f in fichiers:
                     try:
                         contenu = f.getvalue()
+                        empreinte = hashlib.sha256(contenu).hexdigest() + str(ent)
+                        if empreinte in deja:
+                            erreurs.append(f"« {f.name} » a déjà été envoyé pour {ent} : ignoré (pas de doublon).")
+                            continue
                         mime = drive.verifier(f.name, contenu)
                         nom_f = drive.nom_fichier(jour, type_doc, ent, montant, f.name, mime)
                         rep = drive.deposer(C.DRIVE_URL, C.DRIVE_JETON, drive.chemin(jour, ent), nom_f, mime, contenu,
-                                            description=f"{type_doc} · {ent}" + (f" · {note}" if note else ""))
+                                            description=f"{type_doc} · {ent}" + (f" · {note}" if note else ""),
+                                            entreprise=ent)
                         envoyes.append((rep.get("nom", nom_f), rep.get("url", "")))
+                        deja.add(empreinte)
                     except drive.ErreurDrive as err:
                         erreurs.append(str(err))
             ss["depot_resultat"] = (envoyes, erreurs)
