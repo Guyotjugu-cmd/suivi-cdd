@@ -65,10 +65,8 @@ APP_PASSWORD = _reglage("APP_PASSWORD")
 ANTHROPIC_API_KEY = _reglage("ANTHROPIC_API_KEY")
 ANTHROPIC_MODEL = _reglage("ANTHROPIC_MODEL", "claude-sonnet-5-5")
 
-# Logos (fichiers PNG à côté de app.py, ou une adresse https://... ; vide = aucun logo).
-LOGO_URL = _reglage("LOGO_URL", str(Path(__file__).parent / "logo_rotta_blanc.png"))
-LOGO_CLAIR = str(Path(__file__).parent / "logo_rotta.png")
-EMBLEME = str(Path(__file__).parent / "embleme_rotta.png")
+# Logo de la barre latérale : vide = logo ROTTA intégré (logos.py), ou une adresse https://...
+LOGO_URL = _reglage("LOGO_URL", "")
 
 # --- Colonnes de la feuille ----------------------------------------------------
 COL_NOM = "Salarié"

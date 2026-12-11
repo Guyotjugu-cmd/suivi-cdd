@@ -14,9 +14,10 @@ import streamlit as st
 import agent_ia
 import config
 import indicateurs as ind
+import logos
 import sheets
 
-st.set_page_config(page_title="ROTTA · Suivi CDD", page_icon=config.EMBLEME, layout="wide")
+st.set_page_config(page_title="ROTTA · Suivi CDD", page_icon=logos.EMBLEME, layout="wide")
 
 # Finitions de style (le thème principal est dans .streamlit/config.toml)
 st.markdown(
@@ -62,7 +63,7 @@ st.markdown(
 # --------------------------------------------------------------------------- mot de passe
 if config.APP_PASSWORD and not st.session_state.get("connecte"):
     _, centre, _ = st.columns([1, 2, 1])
-    centre.image(config.LOGO_CLAIR, width=240)
+    centre.image(logos.LOGO_COULEUR, width=240)
     centre.markdown("### Suivi des salariés CDD")
     mdp = centre.text_input("Mot de passe", type="password")
     if mdp:
@@ -186,8 +187,7 @@ def fenetre_nouveau_mois(onglets: list[str], courant: str) -> None:
 # --------------------------------------------------------------------------- barre latérale
 onglets = list(dict.fromkeys(t.onglet for t in tables.values()))
 with st.sidebar:
-    if C.LOGO_URL:
-        st.image(C.LOGO_URL, width=190)
+    st.image(C.LOGO_URL or logos.LOGO_BLANC, width=190)
     st.markdown('<p style="text-align:center;color:#D9A43A;letter-spacing:.18em;font-size:.72rem;'
                 'font-weight:600;margin:.2rem 0 1rem">SUIVI DES SALARIÉS CDD</p>', unsafe_allow_html=True)
     a_ouvrir = st.session_state.pop("onglet_a_ouvrir", None)
