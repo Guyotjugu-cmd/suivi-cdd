@@ -1,0 +1,21 @@
+# Thème inspiré de l'identité ROTTA (bleu nuit et or).
+[theme]
+base = "light"
+primaryColor = "#B8832A"
+backgroundColor = "#F5F7FB"
+secondaryBackgroundColor = "#E9EEF6"
+textColor = "#172A49"
+borderColor = "#DCE3EE"
+linkColor = "#2F6FB8"
+font = "'Inter':https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap"
+headingFont = "'Montserrat':https://fonts.googleapis.com/css2?family=Montserrat:wght@600;700&display=swap"
+headingFontWeights = 700
+baseRadius = "medium"
+showSidebarBorder = false
+
+[theme.sidebar]
+backgroundColor = "#172A49"
+secondaryBackgroundColor = "#213A63"
+textColor = "#E6ECF5"
+primaryColor = "#D9A43A"
+borderColor = "#2E4A78"

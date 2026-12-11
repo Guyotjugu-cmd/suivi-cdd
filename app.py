@@ -5,6 +5,7 @@ Lancement :  streamlit run app.py
 from __future__ import annotations
 
 import hmac
+import html
 from pathlib import Path
 
 import pandas as pd
@@ -15,20 +16,44 @@ import config
 import indicateurs as ind
 import sheets
 
-st.set_page_config(page_title="Suivi salariés CDD", page_icon=":material/agriculture:", layout="wide")
+st.set_page_config(page_title="ROTTA · Suivi CDD", page_icon=config.EMBLEME, layout="wide")
 
 # Finitions de style (le thème principal est dans .streamlit/config.toml)
 st.markdown(
     """
     <style>
-    h1, h2, h3, h4 { letter-spacing: 0.04em; }
-    [data-testid="stMetric"] { background: #FFFFFF; box-shadow: 0 1px 3px rgba(60, 40, 10, 0.06); }
-    [data-testid="stMetricLabel"] p { text-transform: uppercase; letter-spacing: 0.06em; font-size: 0.78rem;
-        color: #8A7A63; }
-    [data-testid="stMetricValue"] { color: #221D17; font-weight: 700; }
-    [data-testid="stSidebar"] [data-testid="stImage"] img { border-radius: 4px; }
-    .titre-or { height: 3px; width: 64px; background: linear-gradient(90deg, #A8762F, #D9B26F);
-        border-radius: 2px; margin: -0.4rem 0 0.6rem 0; }
+    :root { --nuit: #172A49; --or: #D9A43A; --or-fonce: #B8832A; --bleu: #2F6FB8; --vert: #1E9E8C; }
+    h1, h2, h3, h4, h5 { letter-spacing: 0.01em; color: var(--nuit); }
+    /* Cartes chiffres : fond blanc, liseré de couleur différent par colonne */
+    [data-testid="stMetric"] { background: #FFFFFF; border: 1px solid #E3E9F2 !important;
+        border-top: 4px solid var(--accent, var(--nuit)) !important; border-radius: 12px;
+        box-shadow: 0 4px 14px rgba(23, 42, 73, 0.06); padding: 0.9rem 1.1rem; }
+    [data-testid="stColumn"]:nth-child(4n+1) { --accent: var(--nuit); }
+    [data-testid="stColumn"]:nth-child(4n+2) { --accent: var(--or); }
+    [data-testid="stColumn"]:nth-child(4n+3) { --accent: var(--bleu); }
+    [data-testid="stColumn"]:nth-child(4n+4) { --accent: var(--vert); }
+    [data-testid="stMetricLabel"] p { text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.74rem;
+        font-weight: 600; color: #6B7A93; }
+    [data-testid="stMetricValue"] { color: var(--nuit); font-family: 'Montserrat', sans-serif; font-weight: 700;
+        font-size: clamp(1.25rem, 1.9vw, 1.85rem); }
+    /* Bandeau de titre */
+    .bandeau { background: linear-gradient(120deg, #172A49 0%, #22406E 65%, #2F5A94 100%); color: #FFFFFF;
+        border-radius: 14px; padding: 1.3rem 1.6rem; margin: 0 0 1rem 0; position: relative; overflow: hidden;
+        box-shadow: 0 8px 24px rgba(23, 42, 73, 0.18); }
+    .bandeau::after { content: ""; position: absolute; right: -40px; top: -40px; width: 180px; height: 180px;
+        border-radius: 50%; border: 18px solid rgba(217, 164, 58, 0.18); }
+    .bandeau .titre { font-family: 'Montserrat', sans-serif; font-weight: 700; font-size: 1.9rem; margin: 0;
+        letter-spacing: 0.02em; }
+    .bandeau .trait { height: 3px; width: 56px; background: var(--or); border-radius: 2px; margin: 0.45rem 0; }
+    .bandeau .sous { color: #C9D5E8; font-size: 0.95rem; margin: 0; }
+    .bandeau .puce { display: inline-block; background: rgba(217, 164, 58, 0.18); color: #F3D08A;
+        border: 1px solid rgba(217, 164, 58, 0.45); border-radius: 999px; padding: 0.1rem 0.7rem;
+        font-size: 0.8rem; margin-left: 0.5rem; }
+    /* Onglets */
+    [data-baseweb="tab"] p { font-weight: 600; }
+    [data-testid="stSidebar"] hr { border-color: #2E4A78; }
+    [data-testid="stExpander"] details { background: #FFFFFF; border-radius: 12px; }
+    [data-testid="stDataFrame"] { border-radius: 10px; overflow: hidden; }
     </style>
     """,
     unsafe_allow_html=True,
@@ -37,9 +62,8 @@ st.markdown(
 # --------------------------------------------------------------------------- mot de passe
 if config.APP_PASSWORD and not st.session_state.get("connecte"):
     _, centre, _ = st.columns([1, 2, 1])
-    if config.LOGO_URL:
-        centre.image(config.LOGO_URL, width=160)
-    centre.title("Suivi salariés CDD")
+    centre.image(config.LOGO_CLAIR, width=240)
+    centre.markdown("### Suivi des salariés CDD")
     mdp = centre.text_input("Mot de passe", type="password")
     if mdp:
         if hmac.compare_digest(mdp.encode(), config.APP_PASSWORD.encode()):
@@ -99,7 +123,7 @@ EUROS = C.COLONNES_EUROS
 AIDE_COLONNES = {C.COL_GD: "Indemnité de grand déplacement", C.COL_R: "Indemnité de repas",
                  C.COL_GD_R: "Grand déplacement + repas", C.COL_TRANSPORT: "Indemnité de transport"}
 # Grand déplacement, Repas, Transport (palette vérifiée : lisible aussi pour les daltoniens).
-COULEURS_GRAPHE = ["#B07A1E", "#257DE0", "#00A888"]
+COULEURS_GRAPHE = ["#C08A2E", "#2F6FB8", "#1E9E8C"]
 
 
 def config_colonnes(colonnes: list[str], editables: list[str] | None = None, types: list[str] | None = None) -> dict:
@@ -163,8 +187,9 @@ def fenetre_nouveau_mois(onglets: list[str], courant: str) -> None:
 onglets = list(dict.fromkeys(t.onglet for t in tables.values()))
 with st.sidebar:
     if C.LOGO_URL:
-        st.image(C.LOGO_URL, width=170)
-    st.markdown("### Suivi CDD")
+        st.image(C.LOGO_URL, width=190)
+    st.markdown('<p style="text-align:center;color:#D9A43A;letter-spacing:.18em;font-size:.72rem;'
+                'font-weight:600;margin:.2rem 0 1rem">SUIVI DES SALARIÉS CDD</p>', unsafe_allow_html=True)
     a_ouvrir = st.session_state.pop("onglet_a_ouvrir", None)
     if a_ouvrir in onglets:
         st.session_state["onglet"] = a_ouvrir
@@ -187,9 +212,12 @@ types_connus = sorted(
     | {v for t in tables.values() if C.COL_TYPE in t.colonnes for v in t.df[C.COL_TYPE] if not sheets.vide(v)}
 )
 
-st.markdown(f"## {nom}")
-st.markdown('<div class="titre-or"></div>', unsafe_allow_html=True)
-st.caption(onglet)
+nb = len(table.salaries)
+st.markdown(
+    f'<div class="bandeau"><p class="titre">{html.escape(nom)}<span class="puce">{nb} salarié{"s" if nb > 1 else ""}'
+    f'</span></p><div class="trait"></div><p class="sous">{html.escape(onglet)}</p></div>',
+    unsafe_allow_html=True,
+)
 tab_dash, tab_saisie, tab_ia = st.tabs([":material/dashboard: Tableau de bord", ":material/edit: Saisie", ":material/smart_toy: Assistant IA"])
 
 # --------------------------------------------------------------------------- tableau de bord
