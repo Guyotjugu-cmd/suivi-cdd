@@ -95,9 +95,10 @@ def _appel(url: str, jeton: str, donnees: dict, delai: int = 60) -> dict:
 
 
 def deposer(url: str, jeton: str, dossiers: list[str], nom: str, mime: str, contenu: bytes,
-            description: str = "", entreprise: str = "") -> dict:
+            description: str = "", entreprise: str = "", jour: date | None = None) -> dict:
     return _appel(url, jeton, {"action": "deposer", "chemin": dossiers, "nom": nom, "type": mime,
-                               "entreprise": entreprise,
+                               "entreprise": entreprise, "annee": jour.year if jour else None,
+                               "mois": jour.month if jour else None,
                                "donnees": base64.b64encode(contenu).decode(), "description": description}, 120)
 
 

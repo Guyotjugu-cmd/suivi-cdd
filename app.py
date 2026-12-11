@@ -531,8 +531,8 @@ if page == "docs":
             unsafe_allow_html=True,
         )
     else:
-        st.caption("Les fichiers sont envoyés directement dans le dossier Google Drive de l'entreprise choisie, "
-                   "rangés par année et par mois. L'application n'en garde aucune copie.")
+        st.caption("Les fichiers sont envoyés directement dans le dossier Google Drive choisi pour l'entreprise. "
+                   "L'application n'en garde aucune copie.")
         if "drive_config" not in ss:
             try:
                 ss["drive_config"] = drive.config(C.DRIVE_URL, C.DRIVE_JETON)
@@ -549,7 +549,9 @@ if page == "docs":
             except drive.ErreurDrive as err:
                 st.error(str(err))
                 return
-            st.caption(f"Dossier où ranger les documents de « {entreprise} ». Ils y seront classés par année et par mois.")
+            st.caption(f"Dossier où ranger les documents de « {entreprise} ». Aucun dossier n'y sera créé : chaque "
+                       "document va dans le sous-dossier de son mois s'il existe (ex. « Décembre »), sinon dans ce "
+                       "dossier.")
             st.markdown("**" + " › ".join(["Drive"] + [html.escape(p["nom"]) for p in pile]) + "**")
             haut = st.columns(2)
             if pile:
@@ -566,8 +568,8 @@ if page == "docs":
             sous = rep.get("sous", [])
             if not sous:
                 st.caption("Aucun sous-dossier ici.")
-            groupes = [("", sous)] if pile else [("Mon Drive", [d for d in sous if not d.get("partage")]),
-                                                  ("Partagés avec moi", [d for d in sous if d.get("partage")])]
+            groupes = [("", sous)] if pile else [("Partagés avec moi", [d for d in sous if d.get("partage")]),
+                                                  ("Mon Drive", [d for d in sous if not d.get("partage")])]
             for titre, liste in groupes:
                 if titre and liste:
                     st.markdown(f"<p class='tuile-detail' style='margin-top:.6rem'>{titre.upper()}</p>",
@@ -600,7 +602,7 @@ if page == "docs":
             d1, d2 = st.columns([3, 1.2], vertical_alignment="center")
             d1.markdown(
                 "<p class='tuile-detail'>DOSSIER DE DESTINATION</p><p style='margin:0;font-weight:600'>📂 "
-                + (html.escape(choix["nom"]) + " › année › mois" if choix
+                + (html.escape(choix["nom"]) + " <span class='tuile-detail'>(ou son sous-dossier du mois)</span>" if choix
                    else "ROTTA – Comptabilité › année › mois › " + html.escape(str(ent)))
                 + "</p>", unsafe_allow_html=True)
             if d2.button("Changer de dossier", icon=":material/drive_folder_upload:", width="stretch"):
@@ -625,7 +627,7 @@ if page == "docs":
                         nom_f = drive.nom_fichier(jour, type_doc, ent, montant, f.name, mime)
                         rep = drive.deposer(C.DRIVE_URL, C.DRIVE_JETON, drive.chemin(jour, ent), nom_f, mime, contenu,
                                             description=f"{type_doc} · {ent}" + (f" · {note}" if note else ""),
-                                            entreprise=ent)
+                                            entreprise=ent, jour=jour)
                         envoyes.append((rep.get("nom", nom_f), rep.get("url", "")))
                         deja.add(empreinte)
                     except drive.ErreurDrive as err:
