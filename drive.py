@@ -53,13 +53,16 @@ def propre(texte: str, longueur: int = 60) -> str:
     return texte[:longueur] or "document"
 
 
-def nom_fichier(jour: date, type_doc: str, entreprise: str, montant: float | None, original: str, mime: str) -> str:
-    base = original.rsplit(".", 1)[0] if "." in original else original
-    morceaux = [jour.isoformat(), propre(type_doc, 30), propre(entreprise, 40)]
+def nom_fichier(jour: date, nom: str, montant: float | None, mime: str, defaut: str = "Document") -> str:
+    """« Intermarché (07-12-26) - 45,50 €.pdf » : le nom saisi (fournisseur), puis la date.
+
+    Les « / » sont interdits dans un nom de fichier : la date s'écrit avec des tirets.
+    """
+    base = propre(nom, 80) if str(nom or "").strip() else propre(defaut, 40)
+    texte = f"{base} ({jour:%d-%m-%y})"
     if montant:
-        morceaux.append(f"{montant:.2f}".replace(".", ",") + " €")
-    morceaux.append(propre(base, 50))
-    return " - ".join(morceaux) + "." + EXTENSION_DE[mime]
+        texte += " - " + f"{montant:.2f}".replace(".", ",") + " €"
+    return texte + "." + EXTENSION_DE[mime]
 
 
 def chemin(jour: date, entreprise: str) -> list[str]:

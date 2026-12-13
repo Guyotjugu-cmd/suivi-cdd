@@ -654,8 +654,10 @@ if page == "docs":
             jour = c2.date_input("Date du document", value=date.today(), format="DD/MM/YYYY")
             montant = c3.number_input("Montant TTC (€)", min_value=0.0, step=0.01, value=None,
                                       placeholder="facultatif")
-            note = st.text_input("Note (facultatif)", placeholder="Ex. : carburant tracteur, fournisseur…",
-                                 max_chars=300)
+            note = st.text_input("Nom du fichier : fournisseur ou magasin",
+                                 placeholder="Ex. : Intermarché, Avia, BOSSA…", max_chars=80,
+                                 help="Le fichier sera nommé ainsi, suivi de la date : « Intermarché (07-12-26).pdf ». "
+                                      "Vide : le type de document est utilisé.")
             choix = config_drive.get(str(ent).strip().upper())
             d1, d2 = st.columns([3, 1.2], vertical_alignment="center")
             d1.markdown(
@@ -726,7 +728,7 @@ if page == "docs":
                             continue
                         vus.add(drive.empreinte(contenu))
                         mime = drive.verifier(nom_origine, contenu)
-                        nom_f = drive.nom_fichier(jour, type_doc, ent, montant, nom_origine, mime)
+                        nom_f = drive.nom_fichier(jour, note, montant, mime, type_doc)
                         rep = drive.deposer(C.DRIVE_URL, C.DRIVE_JETON, drive.chemin(jour, ent), nom_f, mime, contenu,
                                             description=f"{type_doc} · {ent}" + (f" · {note}" if note else ""),
                                             entreprise=ent, jour=jour)
