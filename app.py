@@ -719,23 +719,25 @@ if page == "docs":
         if envoyer and a_envoyer:
             envoyes, erreurs = [], []
             with st.spinner("Envoi vers Google Drive…"):
-                deja = ss.setdefault("deja_envoyes", set())
+                vus = set()  # même fichier choisi deux fois dans le même envoi
                 for nom_origine, contenu in a_envoyer:
                     try:
-                        empreinte = hashlib.sha256(contenu).hexdigest() + str(ent)
-                        if empreinte in deja:
-                            erreurs.append(f"« {nom_origine} » a déjà été envoyé pour {ent} : ignoré (pas de doublon).")
+                        if drive.empreinte(contenu) in vus:
                             continue
+                        vus.add(drive.empreinte(contenu))
                         mime = drive.verifier(nom_origine, contenu)
                         nom_f = drive.nom_fichier(jour, type_doc, ent, montant, nom_origine, mime)
                         rep = drive.deposer(C.DRIVE_URL, C.DRIVE_JETON, drive.chemin(jour, ent), nom_f, mime, contenu,
                                             description=f"{type_doc} · {ent}" + (f" · {note}" if note else ""),
                                             entreprise=ent, jour=jour)
                         envoyes.append((rep.get("nom", nom_f), rep.get("url", "")))
-                        deja.add(empreinte)
+                    except drive.DoublonDrive as err:
+                        erreurs.append(f"« {nom_origine} » est déjà sur le Drive : [{err.nom}]({err.url}). "
+                                       "Non renvoyé (pas de doublon). Supprimez-le d'abord si vous voulez le remplacer.")
                     except drive.ErreurDrive as err:
                         erreurs.append(str(err))
             ss["depot_resultat"] = (envoyes, erreurs)
+            ss.pop("derniers_docs", None)  # la liste sera relue depuis le Drive
             if envoyes:
                 ss["depot_n"] += 1  # vide la zone de dépôt
                 ss.pop("scan_memo", None)  # efface les pages scannées de la mémoire
@@ -746,20 +748,49 @@ if page == "docs":
         for err in erreurs:
             st.error(err, icon=":material/error:")
 
+        @st.dialog("Supprimer ce document ?")
+        def fenetre_suppression(doc: dict) -> None:
+            st.markdown(f"**{html.escape(doc.get('nom', ''))}**")
+            st.caption(f"Dossier : {doc.get('dossier', '')}")
+            st.write("Le fichier part dans la **corbeille** de Google Drive : il reste récupérable pendant 30 jours. "
+                     "Il disparaît aussi pour les personnes avec qui le dossier est partagé.")
+            c1, c2 = st.columns(2)
+            if c1.button("Annuler", width="stretch"):
+                st.rerun()
+            if c2.button("Supprimer", type="primary", icon=":material/delete:", width="stretch"):
+                try:
+                    nom_sup = drive.supprimer(C.DRIVE_URL, C.DRIVE_JETON, doc.get("id", ""))
+                    ss["suppression_ok"] = nom_sup or doc.get("nom", "")
+                    ss.pop("derniers_docs", None)
+                    ss["relire_docs"] = True
+                    st.rerun()
+                except drive.ErreurDrive as err:
+                    st.error(str(err))
+
         section("Derniers documents")
-        if st.button("Afficher les derniers documents", icon=":material/folder_open:"):
+        if nom_sup := ss.pop("suppression_ok", None):
+            st.success(f"« {nom_sup} » a été mis à la corbeille du Drive.", icon=":material/delete:")
+        if st.button("Afficher / actualiser la liste" if ss.get("derniers_docs") is not None
+                     else "Afficher les derniers documents", icon=":material/folder_open:") \
+                or ss.pop("relire_docs", False):
             try:
-                ss["derniers_docs"] = drive.lister(C.DRIVE_URL, C.DRIVE_JETON, 15)
+                ss["derniers_docs"] = drive.lister(C.DRIVE_URL, C.DRIVE_JETON, 20)
             except drive.ErreurDrive as err:
                 st.error(str(err))
-        for d in ss.get("derniers_docs", []):
+        if ss.get("derniers_docs") == []:
+            st.caption("Aucun document trouvé dans les dossiers de l'application.")
+        for i, d in enumerate(ss.get("derniers_docs") or []):
             quand = str(d.get("date", ""))[:10]
-            st.markdown(
+            l1, l2 = st.columns([12, 1.4], vertical_alignment="center")
+            l1.markdown(
                 f'<div class="carte-info info"><span class="tag-carte">{html.escape(d.get("dossier", "") or "DRIVE")}'
                 f'</span><p><a href="{html.escape(d.get("url", ""), quote=True)}" target="_blank" rel="noopener">'
                 f'{html.escape(d.get("nom", ""))}</a> · {html.escape(quand)}</p></div>',
                 unsafe_allow_html=True,
             )
+            if d.get("id") and l2.button("", icon=":material/delete:", key=f"sup_{i}", help="Supprimer ce document",
+                                         width="stretch"):
+                fenetre_suppression(d)
 
 
 if page in ("dash", "saisie", "ia"):

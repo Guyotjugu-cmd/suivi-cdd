@@ -8,6 +8,7 @@ en HTTPS, protégé par un jeton secret.
 from __future__ import annotations
 
 import base64
+import hashlib
 import re
 import unicodedata
 from datetime import date
@@ -78,6 +79,19 @@ def verifier(nom: str, contenu: bytes) -> str:
     return mime
 
 
+class DoublonDrive(ErreurDrive):
+    """Le même fichier est déjà sur le Drive (lien dans .url)."""
+
+    def __init__(self, nom: str, url: str):
+        super().__init__(f"déjà présent sur le Drive : {nom}")
+        self.nom, self.url = nom, url
+
+
+def empreinte(contenu: bytes) -> str:
+    """Référence courte du contenu, notée dans la description du fichier sur le Drive."""
+    return hashlib.sha256(contenu).hexdigest()[:16]
+
+
 def _appel(url: str, jeton: str, donnees: dict, delai: int = 60) -> dict:
     if not url.startswith("https://script.google.com/"):
         raise ErreurDrive("Adresse du script Drive invalide (elle doit commencer par https://script.google.com/).")
@@ -89,6 +103,8 @@ def _appel(url: str, jeton: str, donnees: dict, delai: int = 60) -> dict:
         raise ErreurDrive(f"Google Drive injoignable ({type(e).__name__}).") from e
     except ValueError as e:
         raise ErreurDrive("Réponse inattendue du script Drive : vérifiez son déploiement (accès « Tout le monde »).") from e
+    if rep.get("doublon"):
+        raise DoublonDrive(str(rep.get("nom", "")), str(rep.get("url", "")))
     if not rep.get("ok"):
         raise ErreurDrive(f"Refus du script Drive : {rep.get('erreur', 'erreur inconnue')}.")
     return rep
@@ -99,7 +115,15 @@ def deposer(url: str, jeton: str, dossiers: list[str], nom: str, mime: str, cont
     return _appel(url, jeton, {"action": "deposer", "chemin": dossiers, "nom": nom, "type": mime,
                                "entreprise": entreprise, "annee": jour.year if jour else None,
                                "mois": jour.month if jour else None,
-                               "donnees": base64.b64encode(contenu).decode(), "description": description}, 120)
+                               "donnees": base64.b64encode(contenu).decode(), "description": description,
+                               "empreinte": empreinte(contenu)}, 120)
+
+
+def supprimer(url: str, jeton: str, id_fichier: str) -> str:
+    """Met le fichier à la corbeille du Drive (récupérable 30 jours). Renvoie son nom."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{10,}", id_fichier or ""):
+        raise ErreurDrive("Identifiant de fichier invalide.")
+    return _appel(url, jeton, {"action": "supprimer", "id": id_fichier}).get("nom", "")
 
 
 def lister(url: str, jeton: str, maxi: int = 15) -> list[dict]:
