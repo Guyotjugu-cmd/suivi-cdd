@@ -93,6 +93,8 @@ st.markdown(
         padding: 2px 10px; border-radius: 999px; margin-left: 8px; vertical-align: middle; }
     .pastille.ok { background: #E3F4EE; color: #1E7F6A; }
     .pastille.manque { background: #FBEBDD; color: #B4561E; }
+    .st-key-contexte { background: #FFFFFF; border: 1px solid var(--bordure, #DCE3EE); border-radius: 16px;
+        padding: 0.6rem 1rem 0.8rem; margin-bottom: 0.6rem; box-shadow: 0 6px 18px rgba(23, 42, 73, 0.05); }
     .st-key-nav { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); width: min(860px, 97vw);
         z-index: 999990; background: rgba(255, 255, 255, 0.97); backdrop-filter: blur(10px);
         border: 1px solid var(--trait); border-radius: 26px; box-shadow: 0 12px 34px rgba(23, 42, 73, 0.18);
@@ -428,6 +430,22 @@ with st.container(key="nav"):
                    type="primary" if page == p else "tertiary")
 
 
+def _choisir(champ: str, cle_widget: str) -> None:
+    if ss.get(cle_widget):
+        ss[champ] = ss[cle_widget]
+
+
+def barre_contexte() -> None:
+    """Choix de l'entreprise et du mois, en haut de chaque onglet."""
+    with st.container(key="contexte"):
+        c1, c2 = st.columns([3, 2])
+        k_ent, k_mois = f"ctx_ent_{onglet}_{nom}", f"ctx_mois_{onglet}"
+        c1.selectbox("Entreprise", noms, index=noms.index(nom), key=k_ent, on_change=_choisir,
+                     args=("entreprise", k_ent))
+        c2.selectbox("Mois de l'activité", onglets, index=onglets.index(onglet), key=k_mois, on_change=_choisir,
+                     args=("onglet", k_mois))
+
+
 def pluriel(n: int, mot: str) -> str:
     return f"{n} {mot}{'s' if n > 1 else ''}"
 
@@ -695,6 +713,43 @@ def envoyer_doc_salarie(ent: str, salarie: str, type_doc: str, jour: date, fichi
         return False, str(err)
 
 
+@st.dialog("Archiver l'historique")
+def fenetre_reprise(ent: str) -> None:
+    dossier = (ss.get("drive_config") or {}).get(ent.strip().upper())
+    if not dossier:
+        st.warning(f"Aucun dossier Drive n'est choisi pour « {ent} ». Choisissez-le d'abord dans l'onglet "
+                   "Documents (« Changer de dossier »).")
+        return
+    st.markdown(f"Les factures et tickets **déjà présents** dans le dossier **📂 {html.escape(dossier['nom'])}** "
+                f"(et ses sous-dossiers) vont être **copiés** dans Archives › {html.escape(ent)} › Factures, "
+                "classés par année et par mois d'après la date écrite dans leur nom.")
+    st.caption("Les originaux ne sont ni déplacés ni modifiés. Un document déjà archivé n'est pas copié une "
+               "deuxième fois : vous pouvez relancer sans risque. Seuls les PDF et les photos sont repris.")
+    if st.button("Lancer l'archivage", type="primary", icon=":material/inventory_2:", width="stretch"):
+        barre = st.progress(0.0, text="Recherche des documents…")
+        copies = ignores = 0
+        total = None
+        while True:
+            try:
+                lot = drive.reprendre(C.DRIVE_URL, C.DRIVE_JETON, ent, 25)
+            except drive.ErreurDrive as err:
+                st.error(str(err))
+                break
+            copies += lot.get("copies", 0)
+            ignores += lot.get("ignores", 0)
+            total = total or lot.get("total", 0)
+            restants = lot.get("restants", 0)
+            fait = (total - restants) / total if total else 1.0
+            barre.progress(min(fait, 1.0), text=f"{copies} document(s) archivé(s)… {restants} restant(s)")
+            if restants <= 0 or lot.get("copies", 0) + lot.get("ignores", 0) == 0:
+                break
+        ss.pop("archives_docs", None)
+        ss.pop("archives_entreprises", None)
+        ss["doc_salarie_ok"] = (f"Historique de {ent} archivé : {copies} document(s) copié(s)"
+                                + (f", {ignores} déjà présent(s) ou trop lourd(s)" if ignores else "") + ".")
+        st.rerun()
+
+
 @st.dialog("Document du salarié")
 def fenetre_doc_salarie(ent: str, salarie: str) -> None:
     st.markdown(f"**{html.escape(salarie)}** · {html.escape(ent)}")
@@ -723,6 +778,7 @@ def drive_non_relie() -> None:
 
 if page == "docs":
     entete("Documents", AUJOURDHUI)
+    barre_contexte()
     if not (C.DRIVE_URL and C.DRIVE_JETON):
         st.markdown(
             '<div class="carte-info info"><span class="tag-carte">GOOGLE DRIVE NON RELIÉ</span>'
@@ -913,6 +969,7 @@ if page == "docs":
 # --------------------------------------------------------------------------- archives
 if page == "archives":
     entete("Archives", AUJOURDHUI)
+    barre_contexte()
     if not (C.DRIVE_URL and C.DRIVE_JETON):
         drive_non_relie()
     else:
@@ -930,12 +987,12 @@ if page == "archives":
                 st.error(str(err))
                 ss["archives_entreprises"] = []
         ents: list[str] = []
-        for e in [t.nom for t in tables.values()] + ss["archives_entreprises"]:
+        for e in noms + ss["archives_entreprises"]:
             if e and e.upper() not in {x.upper() for x in ents}:
                 ents.append(e)
         a1, a2 = st.columns([5, 1.4], vertical_alignment="bottom")
         defaut = next((e for e in ents if e.upper() == str(nom).upper()), ents[0])
-        ent_a = a1.pills("Entreprise", ents, default=defaut, key="archive_ent") or defaut
+        ent_a = a1.pills("Dossier d'archives", ents, default=defaut, key=f"archive_ent_{nom}") or defaut
         if a2.button("Actualiser", icon=":material/refresh:", width="stretch"):
             ss.pop("archives_docs", None)
             ss.pop("archives_entreprises", None)
@@ -957,6 +1014,16 @@ if page == "archives":
                                                 "salaries": "👤 Salariés · DPAE et contrats"}.get) or "factures"
 
         if axe == "factures":
+            if "drive_config" not in ss:
+                try:
+                    ss["drive_config"] = drive.config(C.DRIVE_URL, C.DRIVE_JETON)
+                except drive.ErreurDrive:
+                    ss["drive_config"] = {}
+            if ss["drive_config"].get(ent_a.strip().upper()):
+                if st.button(f"Archiver l'historique du dossier Drive de {ent_a}", icon=":material/history:",
+                             help="Copie dans ces archives les factures et tickets déjà présents dans le dossier "
+                                  "Drive de l'entreprise (une seule fois par document)."):
+                    fenetre_reprise(ent_a)
             docs = [d for d in tous_docs if d.get("axe", "factures") == "factures"]
             annees = sorted({d["annee"] for d in docs if d.get("annee")}, reverse=True)
             with st.container(border=True):
@@ -997,18 +1064,22 @@ if page == "archives":
                     carte_document(d, f"a{d['id']}", f"{d['genre']} · {taille}")
 
         else:
-            # salariés du tableau de cette entreprise (mois affiché) + ceux qui ont déjà un dossier
-            du_tableau = next((list(t.salaries[C.COL_NOM]) for t in tables.values() if t.nom.upper() == ent_a.upper()),
+            # salariés du tableau de cette entreprise pour le mois choisi en haut (comme l'onglet Saisie)
+            # + ceux qui ont déjà un dossier de documents
+            du_tableau = next((list(t.salaries[C.COL_NOM]) for t in du_mois.values() if t.nom.upper() == ent_a.upper()),
                               [])
-            noms_sal: dict[str, str] = {}
-            for x in [str(n).strip() for n in du_tableau] + cache[ent_a]["salaries"]:
+            noms_sal: dict[str, str] = {}  # même liste et même ordre que l'onglet Saisie
+            for x in [str(n).strip() for n in du_tableau]:
                 if x and sheets.norm(x) not in noms_sal:
                     noms_sal[sheets.norm(x)] = x
+            autres = {sheets.norm(x): x for x in cache[ent_a]["salaries"] if sheets.norm(x) not in noms_sal}
             docs_sal: dict[str, list[dict]] = {}
             for d in tous_docs:
                 if d.get("axe") == "salaries":
                     docs_sal.setdefault(sheets.norm(d.get("salarie", "")), []).append(d)
             avec = {k for k, v in docs_sal.items() if any(x["genre"] == "DPAE" for x in v)}
+            st.caption(f"Salariés de « {ent_a} » en {onglet} : la même liste que l'onglet Saisie. "
+                       "Changez le mois en haut de la page pour voir un autre mois.")
             k1, k2, k3 = st.columns(3)
             k1.metric("Salariés", len(noms_sal))
             k2.metric("DPAE classées", len(avec & set(noms_sal)))
@@ -1016,28 +1087,38 @@ if page == "archives":
             f1, f2 = st.columns([3, 2], vertical_alignment="bottom")
             recherche = f1.text_input("Rechercher un salarié", placeholder="Nom…")
             manquantes = f2.toggle("Seulement les DPAE manquantes")
-            if not noms_sal:
-                st.caption("Aucun salarié pour cette entreprise dans le mois affiché.")
-            for k, salarie in sorted(noms_sal.items(), key=lambda kv: kv[1].casefold()):
-                if recherche and recherche.casefold() not in salarie.casefold():
-                    continue
-                if manquantes and k in avec:
-                    continue
-                with st.container(border=True, key=f"sal_{hashlib.sha1(k.encode()).hexdigest()[:10]}"):
+
+            def carte_salarie(k: str, salarie: str) -> None:
+                h = hashlib.sha1(k.encode()).hexdigest()[:10]
+                with st.container(border=True, key=f"sal_{h}"):
                     t1, t2 = st.columns([5, 2], vertical_alignment="center")
                     etat = ('<span class="pastille ok">DPAE ✓</span>' if k in avec
                             else '<span class="pastille manque">DPAE manquante</span>')
                     t1.markdown(f"<p style='margin:0;font-weight:700;font-size:1.05rem'>{html.escape(salarie)} "
                                 f"{etat}</p>", unsafe_allow_html=True)
-                    if t2.button("Ajouter un document", icon=":material/upload_file:", key=f"ajdoc_{hashlib.sha1(k.encode()).hexdigest()[:10]}",
+                    if t2.button("Ajouter un document", icon=":material/upload_file:", key=f"ajdoc_{h}",
                                  width="stretch"):
                         fenetre_doc_salarie(ent_a, salarie)
                     for d in sorted(docs_sal.get(k, []), key=lambda x: x.get("date", ""), reverse=True):
                         carte_document(d, f"s{d['id']}", d["genre"])
 
+            if not noms_sal:
+                st.caption("Aucun salarié pour cette entreprise dans ce mois.")
+            for k, salarie in noms_sal.items():
+                if (recherche and recherche.casefold() not in salarie.casefold()) or (manquantes and k in avec):
+                    continue
+                carte_salarie(k, salarie)
+            if autres:
+                with st.expander(f"Autres salariés avec des documents (absents de {onglet}) · {len(autres)}",
+                                 icon=":material/history:"):
+                    for k, salarie in sorted(autres.items(), key=lambda kv: kv[1].casefold()):
+                        if not recherche or recherche.casefold() in salarie.casefold():
+                            carte_salarie(k, salarie)
+
 
 if page in ("dash", "saisie", "ia"):
     bandeau(nom, onglet, pluriel(len(table.salaries), "salarié"))
+    barre_contexte()
 
 # --------------------------------------------------------------------------- tableau de bord
 if page == "dash":
