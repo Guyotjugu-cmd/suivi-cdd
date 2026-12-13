@@ -89,6 +89,10 @@ st.markdown(
     .carte-info.ok .tag-carte { color: var(--vert); }
     .carte-info p { margin: 0.2rem 0 0; color: var(--nuit); font-size: 0.95rem; }
     /* Barre d'onglets en bas de l'écran */
+    .pastille { display: inline-block; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em;
+        padding: 2px 10px; border-radius: 999px; margin-left: 8px; vertical-align: middle; }
+    .pastille.ok { background: #E3F4EE; color: #1E7F6A; }
+    .pastille.manque { background: #FBEBDD; color: #B4561E; }
     .st-key-nav { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); width: min(860px, 97vw);
         z-index: 999990; background: rgba(255, 255, 255, 0.97); backdrop-filter: blur(10px);
         border: 1px solid var(--trait); border-radius: 26px; box-shadow: 0 12px 34px rgba(23, 42, 73, 0.18);
@@ -633,8 +637,13 @@ def fenetre_document(doc: dict) -> None:
 @st.dialog("Supprimer ce document ?")
 def fenetre_suppression(doc: dict) -> None:
     st.markdown(f"**{html.escape(doc.get('nom', ''))}**")
-    st.caption("Dossier : " + (doc.get("dossier") or f"Archives / {doc.get('annee', '')} / {doc.get('mois', '')}"))
-    if doc.get("archive"):
+    st.caption("Dossier : " + (doc.get("dossier") or (f"Archives / Salariés / {doc.get('salarie', '')}"
+                                                       if doc.get("axe") == "salaries"
+                                                       else f"Archives / {doc.get('annee', '')} / {doc.get('mois', '')}")))
+    if doc.get("axe") == "salaries":
+        st.write("Ce document du salarié part dans la **corbeille** de votre Google Drive : "
+                 "il reste récupérable pendant 30 jours.")
+    elif doc.get("archive"):
         st.write("La **copie d'archive** (dans votre Drive, non partagée) part à la corbeille. "
                  "Le document envoyé au dossier de l'entreprise n'est pas touché. Récupérable pendant 30 jours.")
     else:
@@ -669,6 +678,37 @@ def carte_document(d: dict, cle_: str, detail: str) -> None:
             fenetre_document(d)
         if l3.button("", icon=":material/delete:", key=f"sup_{cle_}", help="Supprimer ce document", width="stretch"):
             fenetre_suppression(d)
+
+
+def envoyer_doc_salarie(ent: str, salarie: str, type_doc: str, jour: date, fichier) -> tuple[bool, str]:
+    """Classe la DPAE / le contrat d'un salarié dans les Archives. Renvoie (réussi, message)."""
+    try:
+        contenu = fichier.getvalue()
+        mime = drive.verifier(fichier.name, contenu)
+        rep = drive.deposer_salarie(C.DRIVE_URL, C.DRIVE_JETON, ent, salarie, type_doc, jour, mime, contenu)
+        ss.pop("archives_docs", None)
+        ss.pop("archives_entreprises", None)
+        return True, f"{type_doc} de {salarie} classée dans les Archives : {rep.get('nom', '')}"
+    except drive.DoublonDrive as err:
+        return False, f"Ce document est déjà classé pour {salarie} : [{err.nom}]({err.url})."
+    except drive.ErreurDrive as err:
+        return False, str(err)
+
+
+@st.dialog("Document du salarié")
+def fenetre_doc_salarie(ent: str, salarie: str) -> None:
+    st.markdown(f"**{html.escape(salarie)}** · {html.escape(ent)}")
+    st.caption("Classé uniquement dans vos Archives (Entreprise › Salariés › nom), jamais dans le dossier partagé.")
+    type_doc = st.segmented_control("Type", drive.TYPES_SALARIE, default="DPAE", key="ds_type") or "DPAE"
+    jour = st.date_input("Date du document", value=date.today(), format="DD/MM/YYYY", key="ds_jour")
+    fichier = st.file_uploader("Fichier (PDF ou photo)", type=drive.EXTENSIONS, key="ds_fichier")
+    if st.button("Classer le document", type="primary", icon=":material/cloud_upload:", width="stretch",
+                 disabled=fichier is None):
+        ok, msg = envoyer_doc_salarie(ent, salarie, type_doc, jour, fichier)
+        if ok:
+            ss["doc_salarie_ok"] = msg
+            st.rerun()
+        st.error(msg)
 
 
 def drive_non_relie() -> None:
@@ -876,10 +916,12 @@ if page == "archives":
     if not (C.DRIVE_URL and C.DRIVE_JETON):
         drive_non_relie()
     else:
-        st.caption("Chaque document envoyé depuis l'onglet Documents est classé ici automatiquement : "
-                   "Entreprise › Année › Mois, dans « ROTTA – Archives » sur votre Drive (non partagé).")
+        st.caption("Vos archives, dans « ROTTA – Archives » sur votre Drive (non partagé), classées par entreprise : "
+                   "les factures et tickets d'un côté, les documents des salariés (DPAE, contrats) de l'autre.")
         if nom_sup := ss.pop("suppression_ok", None):
             st.success(f"« {nom_sup} » a été mis à la corbeille du Drive.", icon=":material/delete:")
+        if msg := ss.pop("doc_salarie_ok", None):
+            st.success(msg, icon=":material/check_circle:")
         ss.pop("relire_docs", None)
         if "archives_entreprises" not in ss:
             try:
@@ -887,32 +929,35 @@ if page == "archives":
             except drive.ErreurDrive as err:
                 st.error(str(err))
                 ss["archives_entreprises"] = []
-        ents = ss["archives_entreprises"]
-        if not ents:
-            st.markdown(
-                '<div class="carte-info info"><span class="tag-carte">AUCUNE ARCHIVE</span>'
-                "<p>Aucun document archivé pour l'instant. Envoyez un document depuis l'onglet "
-                "<b>Documents</b> : il sera classé ici.</p></div>", unsafe_allow_html=True)
-        else:
-            a1, a2 = st.columns([5, 1.4], vertical_alignment="bottom")
-            defaut = next((e for e in ents if e.upper() == str(nom).upper()), ents[0])
-            ent_a = a1.pills("Entreprise", ents, default=defaut, key="archive_ent") or defaut
-            if a2.button("Actualiser", icon=":material/refresh:", width="stretch"):
-                ss.pop("archives_docs", None)
-                ss.pop("archives_entreprises", None)
-                st.rerun()
-            cache = ss.setdefault("archives_docs", {})
-            if ent_a not in cache:
-                try:
-                    with st.spinner("Lecture des archives…"):
-                        cache[ent_a] = drive.archives(C.DRIVE_URL, C.DRIVE_JETON, ent_a)
-                except drive.ErreurDrive as err:
-                    st.error(str(err))
-                    cache[ent_a] = []
-            docs = cache[ent_a]
-            for d in docs:
-                d["archive"] = True
-                d["genre"] = (d.get("description") or "").split(" · ")[0].split("\n")[0] or "Autre"
+        ents: list[str] = []
+        for e in [t.nom for t in tables.values()] + ss["archives_entreprises"]:
+            if e and e.upper() not in {x.upper() for x in ents}:
+                ents.append(e)
+        a1, a2 = st.columns([5, 1.4], vertical_alignment="bottom")
+        defaut = next((e for e in ents if e.upper() == str(nom).upper()), ents[0])
+        ent_a = a1.pills("Entreprise", ents, default=defaut, key="archive_ent") or defaut
+        if a2.button("Actualiser", icon=":material/refresh:", width="stretch"):
+            ss.pop("archives_docs", None)
+            ss.pop("archives_entreprises", None)
+            st.rerun()
+        cache = ss.setdefault("archives_docs", {})
+        if ent_a not in cache:
+            try:
+                with st.spinner("Lecture des archives…"):
+                    cache[ent_a] = drive.archives(C.DRIVE_URL, C.DRIVE_JETON, ent_a)
+            except drive.ErreurDrive as err:
+                st.error(str(err))
+                cache[ent_a] = {"fichiers": [], "salaries": []}
+        tous_docs = cache[ent_a]["fichiers"]
+        for d in tous_docs:
+            d["archive"] = True
+            d["genre"] = (d.get("description") or "").split(" · ")[0].split("\n")[0] or "Autre"
+        axe = st.segmented_control("Partie", ["factures", "salaries"], default="factures", key="archive_axe",
+                                   format_func={"factures": "🧾 Factures et tickets",
+                                                "salaries": "👤 Salariés · DPAE et contrats"}.get) or "factures"
+
+        if axe == "factures":
+            docs = [d for d in tous_docs if d.get("axe", "factures") == "factures"]
             annees = sorted({d["annee"] for d in docs if d.get("annee")}, reverse=True)
             with st.container(border=True):
                 f1, f2 = st.columns([1, 3])
@@ -938,7 +983,8 @@ if page == "archives":
             k2.metric("Montant indiqué", f"{sum(m for m in montants if m):,.2f} €".replace(",", " ").replace(".", ","))
             k3.metric("Sans montant", sum(1 for m in montants if not m))
             if not choisis:
-                st.caption("Aucun document pour ces filtres.")
+                st.caption("Aucun document pour ces filtres. Les factures et tickets envoyés depuis l'onglet "
+                           "Documents sont classés ici.")
             groupes: dict[str, list[dict]] = {}
             for d in sorted(choisis, key=lambda x: (x.get("annee", ""), x.get("mois", ""), x.get("date", "")),
                             reverse=True):
@@ -949,6 +995,45 @@ if page == "archives":
                 for d in liste:
                     taille = f"{(d.get('taille') or 0) / 1024:,.0f} Ko".replace(",", " ")
                     carte_document(d, f"a{d['id']}", f"{d['genre']} · {taille}")
+
+        else:
+            # salariés du tableau de cette entreprise (mois affiché) + ceux qui ont déjà un dossier
+            du_tableau = next((list(t.salaries[C.COL_NOM]) for t in tables.values() if t.nom.upper() == ent_a.upper()),
+                              [])
+            noms_sal: dict[str, str] = {}
+            for x in [str(n).strip() for n in du_tableau] + cache[ent_a]["salaries"]:
+                if x and sheets.norm(x) not in noms_sal:
+                    noms_sal[sheets.norm(x)] = x
+            docs_sal: dict[str, list[dict]] = {}
+            for d in tous_docs:
+                if d.get("axe") == "salaries":
+                    docs_sal.setdefault(sheets.norm(d.get("salarie", "")), []).append(d)
+            avec = {k for k, v in docs_sal.items() if any(x["genre"] == "DPAE" for x in v)}
+            k1, k2, k3 = st.columns(3)
+            k1.metric("Salariés", len(noms_sal))
+            k2.metric("DPAE classées", len(avec & set(noms_sal)))
+            k3.metric("DPAE manquantes", len(set(noms_sal) - avec))
+            f1, f2 = st.columns([3, 2], vertical_alignment="bottom")
+            recherche = f1.text_input("Rechercher un salarié", placeholder="Nom…")
+            manquantes = f2.toggle("Seulement les DPAE manquantes")
+            if not noms_sal:
+                st.caption("Aucun salarié pour cette entreprise dans le mois affiché.")
+            for k, salarie in sorted(noms_sal.items(), key=lambda kv: kv[1].casefold()):
+                if recherche and recherche.casefold() not in salarie.casefold():
+                    continue
+                if manquantes and k in avec:
+                    continue
+                with st.container(border=True, key=f"sal_{hashlib.sha1(k.encode()).hexdigest()[:10]}"):
+                    t1, t2 = st.columns([5, 2], vertical_alignment="center")
+                    etat = ('<span class="pastille ok">DPAE ✓</span>' if k in avec
+                            else '<span class="pastille manque">DPAE manquante</span>')
+                    t1.markdown(f"<p style='margin:0;font-weight:700;font-size:1.05rem'>{html.escape(salarie)} "
+                                f"{etat}</p>", unsafe_allow_html=True)
+                    if t2.button("Ajouter un document", icon=":material/upload_file:", key=f"ajdoc_{hashlib.sha1(k.encode()).hexdigest()[:10]}",
+                                 width="stretch"):
+                        fenetre_doc_salarie(ent_a, salarie)
+                    for d in sorted(docs_sal.get(k, []), key=lambda x: x.get("date", ""), reverse=True):
+                        carte_document(d, f"s{d['id']}", d["genre"])
 
 
 if page in ("dash", "saisie", "ia"):
@@ -1152,6 +1237,12 @@ if page == "saisie":
                 vals[C.COL_JOURS] = c2.number_input("Jours travaillés", value=None, min_value=0.0, step=1.0)
             if C.COL_HJ in editables:
                 vals[C.COL_HJ] = c3.number_input("Heures / jour", value=None, min_value=0.0, step=0.5)
+            drive_ok = bool(C.DRIVE_URL and C.DRIVE_JETON)
+            if drive_ok:
+                d1, d2 = st.columns([3, 1.2])
+                dpae = d1.file_uploader("DPAE du salarié (PDF ou photo, facultatif)", type=drive.EXTENSIONS,
+                                        help="Classée dans Archives › " + nom + " › Salariés, au nom du salarié.")
+                jour_dpae = d2.date_input("Date de la DPAE", value=date.today(), format="DD/MM/YYYY")
             if st.form_submit_button(f"Ajouter dans « {nom} »", type="primary"):
                 nouveau = (vals.get(C.COL_NOM) or "").strip()
                 if not nouveau:
@@ -1165,9 +1256,34 @@ if page == "saisie":
                         montrer_rapport(rapport)
                         if rapport.ecrites:
                             st.success(f"{nouveau} ajouté en ligne {ligne}.")
+                            if drive_ok and dpae is not None:
+                                ok_d, msg_d = envoyer_doc_salarie(nom, nouveau, "DPAE", jour_dpae, dpae)
+                                (st.success if ok_d else st.error)(msg_d)
+                                if not ok_d:
+                                    st.stop()  # garde le message visible
                             actualiser()
                     except ValueError as err:
                         st.error(str(err))
+
+    if C.DRIVE_URL and C.DRIVE_JETON:
+        with st.expander("Joindre une DPAE ou un contrat à un salarié", icon=":material/badge:"):
+            if msg := ss.pop("doc_salarie_ok", None):
+                st.success(msg, icon=":material/check_circle:")
+            with st.form("joindre_doc", clear_on_submit=True):
+                j1, j2 = st.columns([3, 2])
+                qui = j1.selectbox("Salarié", sorted({str(x).strip() for x in table.salaries[C.COL_NOM]}, key=str.casefold),
+                                   index=None, placeholder="Choisir…")
+                type_j = j2.segmented_control("Type", drive.TYPES_SALARIE, default="DPAE") or "DPAE"
+                j3, j4 = st.columns([3, 1.2])
+                fichier_j = j3.file_uploader("Fichier (PDF ou photo)", type=drive.EXTENSIONS)
+                jour_j = j4.date_input("Date du document", value=date.today(), format="DD/MM/YYYY")
+                if st.form_submit_button("Classer dans les Archives", type="primary", icon=":material/cloud_upload:"):
+                    if not qui or fichier_j is None:
+                        st.error("Choisissez le salarié et le fichier.")
+                    else:
+                        ok_j, msg_j = envoyer_doc_salarie(nom, qui, type_j, jour_j, fichier_j)
+                        (st.success if ok_j else st.error)(msg_j)
+            st.caption("Retrouvez tous les documents des salariés dans l'onglet Archives › Salariés.")
 
     with st.expander("Retirer un salarié", icon=":material/person_remove:"):
         st.caption("Vide ses cases de saisie ; les formules du Google Sheet sont conservées.")

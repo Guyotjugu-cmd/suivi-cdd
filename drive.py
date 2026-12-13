@@ -71,8 +71,22 @@ def chemin(jour: date, entreprise: str) -> list[str]:
 
 
 def chemin_archive(jour: date, entreprise: str) -> list[str]:
-    """Classement des archives : Entreprise / Année / 12 - Décembre."""
-    return [propre(entreprise, 40), str(jour.year), f"{jour.month:02d} - {MOIS[jour.month - 1]}"]
+    """Classement des factures : Entreprise / Factures / Année / 12 - Décembre."""
+    return [propre(entreprise, 40), "Factures", str(jour.year), f"{jour.month:02d} - {MOIS[jour.month - 1]}"]
+
+
+TYPES_SALARIE = ["DPAE", "Contrat de travail", "Autre"]
+
+
+def deposer_salarie(url: str, jeton: str, entreprise: str, salarie: str, type_doc: str, jour: date, mime: str,
+                    contenu: bytes) -> dict:
+    """Document d'un salarié (DPAE, contrat) : uniquement dans les archives, Entreprise / Salariés / Nom."""
+    nom = f"{propre(type_doc, 30)} - {propre(salarie, 60)} ({jour:%d-%m-%y}).{EXTENSION_DE[mime]}"
+    return _appel(url, jeton, {"action": "deposer", "nom": nom, "type": mime, "entreprise": entreprise,
+                               "seulementArchive": True,
+                               "archive": [propre(entreprise, 40), "Salariés", propre(salarie, 60)],
+                               "donnees": base64.b64encode(contenu).decode(), "empreinte": empreinte(contenu),
+                               "description": f"{type_doc} · {entreprise} · {salarie}"}, 120)
 
 
 def verifier(nom: str, contenu: bytes) -> str:
@@ -149,9 +163,11 @@ def entreprises_archivees(url: str, jeton: str) -> list[str]:
     return _appel(url, jeton, {"action": "archives", "entreprise": ""}).get("entreprises", [])
 
 
-def archives(url: str, jeton: str, entreprise: str) -> list[dict]:
-    """Documents archivés d'une entreprise : id, nom, url, date, taille, type, description, annee, mois."""
-    return _appel(url, jeton, {"action": "archives", "entreprise": entreprise}, 120).get("fichiers", [])
+def archives(url: str, jeton: str, entreprise: str) -> dict:
+    """Archives d'une entreprise : {"fichiers": [id, nom, url, date, taille, type, description, axe
+    ("factures" ou "salaries"), annee, mois, salarie], "salaries": [noms des dossiers salariés]}."""
+    rep = _appel(url, jeton, {"action": "archives", "entreprise": entreprise}, 120)
+    return {"fichiers": rep.get("fichiers", []), "salaries": rep.get("salaries", [])}
 
 
 def montant_du_nom(nom: str) -> float | None:
