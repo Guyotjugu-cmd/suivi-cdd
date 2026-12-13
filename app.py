@@ -415,6 +415,7 @@ PAGES = [
     ("dash", "Tableau", ":material/dashboard:"),
     ("saisie", "Saisie", ":material/edit_note:"),
     ("docs", "Documents", ":material/upload_file:"),
+    ("archives", "Archives", ":material/inventory_2:"),
     ("ia", "Assistant", ":material/smart_toy:"),
 ]
 with st.container(key="nav"):
@@ -578,6 +579,108 @@ if page == "mois":
                       type="primary" if actif else "secondary", on_click=aller, args=("accueil",), kwargs={"onglet": o})
 
 # --------------------------------------------------------------------------- documents (Google Drive)
+# --------------------------------------------------------------------------- documents : aperçu et suppression
+def pages_apercu(contenu: bytes, mime: str, maxi: int = 15) -> list[bytes]:
+    """Pages d'un PDF ou d'une photo, en images JPEG pour les afficher (rien n'est écrit sur disque)."""
+    import io
+
+    images = []
+    if mime == "application/pdf" or contenu[:5] == b"%PDF-":
+        import pypdfium2 as pdfium
+
+        pdf = pdfium.PdfDocument(contenu)
+        for k in range(min(len(pdf), maxi)):
+            images.append(pdf[k].render(scale=1.6).to_pil())
+        pdf.close()
+    else:
+        images.append(scan.ouvrir(contenu))
+    sortie = []
+    for img in images:
+        img.thumbnail((1600, 1600))
+        b = io.BytesIO()
+        img.convert("RGB").save(b, "JPEG", quality=82)
+        sortie.append(b.getvalue())
+    return sortie
+
+
+@st.dialog("Document", width="large")
+def fenetre_document(doc: dict) -> None:
+    vu = ss.get("doc_vu")
+    if not vu or vu[0] != doc.get("id"):
+        try:
+            with st.spinner("Ouverture du document…"):
+                nom_d, mime_d, contenu_d = drive.lire(C.DRIVE_URL, C.DRIVE_JETON, doc.get("id", ""))
+                ss["doc_vu"] = vu = (doc.get("id"), nom_d, mime_d, contenu_d, pages_apercu(contenu_d, mime_d))
+        except drive.ErreurDrive as err:
+            st.error(str(err))
+            return
+        except Exception:  # noqa: BLE001 - fichier illisible
+            st.error("Aperçu impossible pour ce fichier : ouvrez-le dans Google Drive.")
+            st.link_button("Ouvrir dans Google Drive", doc.get("url", ""), icon=":material/open_in_new:")
+            return
+    _, nom_d, mime_d, contenu_d, images = vu
+    st.markdown(f"**{html.escape(nom_d)}**")
+    if doc.get("description"):
+        st.caption(doc["description"].split("\n")[0])
+    b1, b2 = st.columns(2)
+    b1.download_button("Télécharger", contenu_d, file_name=nom_d, mime=mime_d, icon=":material/download:",
+                       width="stretch")
+    b2.link_button("Ouvrir dans Google Drive", doc.get("url", ""), icon=":material/open_in_new:", width="stretch")
+    for k, img in enumerate(images, 1):
+        st.image(img, caption=f"Page {k}" if len(images) > 1 else None, width=760)
+
+
+@st.dialog("Supprimer ce document ?")
+def fenetre_suppression(doc: dict) -> None:
+    st.markdown(f"**{html.escape(doc.get('nom', ''))}**")
+    st.caption("Dossier : " + (doc.get("dossier") or f"Archives / {doc.get('annee', '')} / {doc.get('mois', '')}"))
+    if doc.get("archive"):
+        st.write("La **copie d'archive** (dans votre Drive, non partagée) part à la corbeille. "
+                 "Le document envoyé au dossier de l'entreprise n'est pas touché. Récupérable pendant 30 jours.")
+    else:
+        st.write("Le fichier part dans la **corbeille** de Google Drive : il reste récupérable pendant 30 jours. "
+                 "Il disparaît aussi pour les personnes avec qui le dossier est partagé. "
+                 "Sa copie dans les Archives est conservée.")
+    c1, c2 = st.columns(2)
+    if c1.button("Annuler", width="stretch"):
+        st.rerun()
+    if c2.button("Supprimer", type="primary", icon=":material/delete:", width="stretch"):
+        try:
+            nom_sup = drive.supprimer(C.DRIVE_URL, C.DRIVE_JETON, doc.get("id", ""))
+            ss["suppression_ok"] = nom_sup or doc.get("nom", "")
+            ss.pop("derniers_docs", None)
+            ss.pop("archives_docs", None)
+            ss["relire_docs"] = True
+            st.rerun()
+        except drive.ErreurDrive as err:
+            st.error(str(err))
+
+
+def carte_document(d: dict, cle_: str, detail: str) -> None:
+    l1, l2, l3 = st.columns([11, 1.3, 1.3], vertical_alignment="center")
+    l1.markdown(
+        f'<div class="carte-info info"><span class="tag-carte">{html.escape(detail)}</span>'
+        f'<p><a href="{html.escape(d.get("url", ""), quote=True)}" target="_blank" rel="noopener">'
+        f'{html.escape(d.get("nom", ""))}</a> · {html.escape(str(d.get("date", ""))[:10])}</p></div>',
+        unsafe_allow_html=True,
+    )
+    if d.get("id"):
+        if l2.button("", icon=":material/visibility:", key=f"voir_{cle_}", help="Voir le document", width="stretch"):
+            fenetre_document(d)
+        if l3.button("", icon=":material/delete:", key=f"sup_{cle_}", help="Supprimer ce document", width="stretch"):
+            fenetre_suppression(d)
+
+
+def drive_non_relie() -> None:
+    st.markdown(
+        '<div class="carte-info info"><span class="tag-carte">GOOGLE DRIVE NON RELIÉ</span>'
+        "<p>Pour envoyer vos factures et tickets sur votre Drive, installez le script ROTTA sur votre compte "
+        "Google puis ajoutez <b>DRIVE_URL</b> et <b>DRIVE_JETON</b> dans les Secrets de l'application "
+        "(voir le guide).</p></div>",
+        unsafe_allow_html=True,
+    )
+
+
 if page == "docs":
     entete("Documents", AUJOURDHUI)
     if not (C.DRIVE_URL and C.DRIVE_JETON):
@@ -589,8 +692,8 @@ if page == "docs":
             unsafe_allow_html=True,
         )
     else:
-        st.caption("Les fichiers sont envoyés directement dans le dossier Google Drive choisi pour l'entreprise. "
-                   "L'application n'en garde aucune copie.")
+        st.caption("Les fichiers sont envoyés dans le dossier Google Drive choisi pour l'entreprise, et une copie "
+                   "est classée dans vos Archives (votre Drive, non partagé). L'application n'en garde aucune copie.")
         if "drive_config" not in ss:
             try:
                 ss["drive_config"] = drive.config(C.DRIVE_URL, C.DRIVE_JETON)
@@ -653,9 +756,10 @@ if page == "docs":
                                index=entreprises.index(nom) if nom in entreprises else 0, accept_new_options=True)
             jour = c2.date_input("Date du document", value=date.today(), format="DD/MM/YYYY")
             montant = c3.number_input("Montant TTC (€)", min_value=0.0, step=0.01, value=None,
-                                      placeholder="facultatif")
+                                      placeholder="facultatif", key=f"montant_{ss['depot_n']}")
             note = st.text_input("Nom du fichier : fournisseur ou magasin",
                                  placeholder="Ex. : Intermarché, Avia, BOSSA…", max_chars=80,
+                                 key=f"note_{ss['depot_n']}",
                                  help="Le fichier sera nommé ainsi, suivi de la date : « Intermarché (07-12-26).pdf ». "
                                       "Vide : le type de document est utilisé.")
             choix = config_drive.get(str(ent).strip().upper())
@@ -750,25 +854,6 @@ if page == "docs":
         for err in erreurs:
             st.error(err, icon=":material/error:")
 
-        @st.dialog("Supprimer ce document ?")
-        def fenetre_suppression(doc: dict) -> None:
-            st.markdown(f"**{html.escape(doc.get('nom', ''))}**")
-            st.caption(f"Dossier : {doc.get('dossier', '')}")
-            st.write("Le fichier part dans la **corbeille** de Google Drive : il reste récupérable pendant 30 jours. "
-                     "Il disparaît aussi pour les personnes avec qui le dossier est partagé.")
-            c1, c2 = st.columns(2)
-            if c1.button("Annuler", width="stretch"):
-                st.rerun()
-            if c2.button("Supprimer", type="primary", icon=":material/delete:", width="stretch"):
-                try:
-                    nom_sup = drive.supprimer(C.DRIVE_URL, C.DRIVE_JETON, doc.get("id", ""))
-                    ss["suppression_ok"] = nom_sup or doc.get("nom", "")
-                    ss.pop("derniers_docs", None)
-                    ss["relire_docs"] = True
-                    st.rerun()
-                except drive.ErreurDrive as err:
-                    st.error(str(err))
-
         section("Derniers documents")
         if nom_sup := ss.pop("suppression_ok", None):
             st.success(f"« {nom_sup} » a été mis à la corbeille du Drive.", icon=":material/delete:")
@@ -782,17 +867,88 @@ if page == "docs":
         if ss.get("derniers_docs") == []:
             st.caption("Aucun document trouvé dans les dossiers de l'application.")
         for i, d in enumerate(ss.get("derniers_docs") or []):
-            quand = str(d.get("date", ""))[:10]
-            l1, l2 = st.columns([12, 1.4], vertical_alignment="center")
-            l1.markdown(
-                f'<div class="carte-info info"><span class="tag-carte">{html.escape(d.get("dossier", "") or "DRIVE")}'
-                f'</span><p><a href="{html.escape(d.get("url", ""), quote=True)}" target="_blank" rel="noopener">'
-                f'{html.escape(d.get("nom", ""))}</a> · {html.escape(quand)}</p></div>',
-                unsafe_allow_html=True,
-            )
-            if d.get("id") and l2.button("", icon=":material/delete:", key=f"sup_{i}", help="Supprimer ce document",
-                                         width="stretch"):
-                fenetre_suppression(d)
+            carte_document(d, f"d{i}", d.get("dossier", "") or "DRIVE")
+
+
+# --------------------------------------------------------------------------- archives
+if page == "archives":
+    entete("Archives", AUJOURDHUI)
+    if not (C.DRIVE_URL and C.DRIVE_JETON):
+        drive_non_relie()
+    else:
+        st.caption("Chaque document envoyé depuis l'onglet Documents est classé ici automatiquement : "
+                   "Entreprise › Année › Mois, dans « ROTTA – Archives » sur votre Drive (non partagé).")
+        if nom_sup := ss.pop("suppression_ok", None):
+            st.success(f"« {nom_sup} » a été mis à la corbeille du Drive.", icon=":material/delete:")
+        ss.pop("relire_docs", None)
+        if "archives_entreprises" not in ss:
+            try:
+                ss["archives_entreprises"] = drive.entreprises_archivees(C.DRIVE_URL, C.DRIVE_JETON)
+            except drive.ErreurDrive as err:
+                st.error(str(err))
+                ss["archives_entreprises"] = []
+        ents = ss["archives_entreprises"]
+        if not ents:
+            st.markdown(
+                '<div class="carte-info info"><span class="tag-carte">AUCUNE ARCHIVE</span>'
+                "<p>Aucun document archivé pour l'instant. Envoyez un document depuis l'onglet "
+                "<b>Documents</b> : il sera classé ici.</p></div>", unsafe_allow_html=True)
+        else:
+            a1, a2 = st.columns([5, 1.4], vertical_alignment="bottom")
+            defaut = next((e for e in ents if e.upper() == str(nom).upper()), ents[0])
+            ent_a = a1.pills("Entreprise", ents, default=defaut, key="archive_ent") or defaut
+            if a2.button("Actualiser", icon=":material/refresh:", width="stretch"):
+                ss.pop("archives_docs", None)
+                ss.pop("archives_entreprises", None)
+                st.rerun()
+            cache = ss.setdefault("archives_docs", {})
+            if ent_a not in cache:
+                try:
+                    with st.spinner("Lecture des archives…"):
+                        cache[ent_a] = drive.archives(C.DRIVE_URL, C.DRIVE_JETON, ent_a)
+                except drive.ErreurDrive as err:
+                    st.error(str(err))
+                    cache[ent_a] = []
+            docs = cache[ent_a]
+            for d in docs:
+                d["archive"] = True
+                d["genre"] = (d.get("description") or "").split(" · ")[0].split("\n")[0] or "Autre"
+            annees = sorted({d["annee"] for d in docs if d.get("annee")}, reverse=True)
+            with st.container(border=True):
+                f1, f2 = st.columns([1, 3])
+                annee = f1.selectbox("Année", ["Toutes"] + annees, index=1 if annees else 0)
+                recherche = f2.text_input("Rechercher", placeholder="Nom du fournisseur, magasin…")
+                docs_a = [d for d in docs if annee == "Toutes" or d.get("annee") == annee]
+                mois_dispo = sorted({d["mois"] for d in docs_a if d.get("mois")}, reverse=True)
+                m1, m2 = st.columns([3, 2])
+                mois_a = m1.pills("Mois", mois_dispo, selection_mode="multi", key=f"archive_mois_{ent_a}_{annee}",
+                                  format_func=lambda m: m.split(" - ")[-1])
+                genres = sorted({d["genre"] for d in docs})
+                genres_a = m2.pills("Type", genres, selection_mode="multi", key=f"archive_type_{ent_a}")
+            choisis = [
+                d for d in docs_a
+                if (not mois_a or d.get("mois") in mois_a)
+                and (not genres_a or d["genre"] in genres_a)
+                and (not recherche or recherche.lower() in d.get("nom", "").lower()
+                     or recherche.lower() in (d.get("description") or "").lower())
+            ]
+            montants = [drive.montant_du_nom(d.get("nom", "")) for d in choisis]
+            k1, k2, k3 = st.columns(3)
+            k1.metric("Documents", len(choisis))
+            k2.metric("Montant indiqué", f"{sum(m for m in montants if m):,.2f} €".replace(",", " ").replace(".", ","))
+            k3.metric("Sans montant", sum(1 for m in montants if not m))
+            if not choisis:
+                st.caption("Aucun document pour ces filtres.")
+            groupes: dict[str, list[dict]] = {}
+            for d in sorted(choisis, key=lambda x: (x.get("annee", ""), x.get("mois", ""), x.get("date", "")),
+                            reverse=True):
+                groupes.setdefault(f"{d.get('mois', '').split(' - ')[-1]} {d.get('annee', '')}".strip()
+                                   or "Sans date", []).append(d)
+            for titre, liste in groupes.items():
+                section(f"{titre} · {pluriel(len(liste), 'document')}")
+                for d in liste:
+                    taille = f"{(d.get('taille') or 0) / 1024:,.0f} Ko".replace(",", " ")
+                    carte_document(d, f"a{d['id']}", f"{d['genre']} · {taille}")
 
 
 if page in ("dash", "saisie", "ia"):

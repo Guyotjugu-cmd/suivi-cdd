@@ -70,6 +70,11 @@ def chemin(jour: date, entreprise: str) -> list[str]:
     return [str(jour.year), f"{jour.month:02d} - {MOIS[jour.month - 1]}", propre(entreprise, 40)]
 
 
+def chemin_archive(jour: date, entreprise: str) -> list[str]:
+    """Classement des archives : Entreprise / Année / 12 - Décembre."""
+    return [propre(entreprise, 40), str(jour.year), f"{jour.month:02d} - {MOIS[jour.month - 1]}"]
+
+
 def verifier(nom: str, contenu: bytes) -> str:
     """Contrôle taille et type ; renvoie le type MIME réel ou lève ErreurDrive."""
     if not contenu:
@@ -119,14 +124,40 @@ def deposer(url: str, jeton: str, dossiers: list[str], nom: str, mime: str, cont
                                "entreprise": entreprise, "annee": jour.year if jour else None,
                                "mois": jour.month if jour else None,
                                "donnees": base64.b64encode(contenu).decode(), "description": description,
-                               "empreinte": empreinte(contenu)}, 120)
+                               "empreinte": empreinte(contenu),
+                               "archive": chemin_archive(jour, entreprise) if jour and entreprise else []}, 120)
 
 
 def supprimer(url: str, jeton: str, id_fichier: str) -> str:
     """Met le fichier à la corbeille du Drive (récupérable 30 jours). Renvoie son nom."""
+    return _appel(url, jeton, {"action": "supprimer", "id": _id_valide(id_fichier)}).get("nom", "")
+
+
+def _id_valide(id_fichier: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9_-]{10,}", id_fichier or ""):
         raise ErreurDrive("Identifiant de fichier invalide.")
-    return _appel(url, jeton, {"action": "supprimer", "id": id_fichier}).get("nom", "")
+    return id_fichier
+
+
+def lire(url: str, jeton: str, id_fichier: str) -> tuple[str, str, bytes]:
+    """(nom, type MIME, contenu) d'un document, pour l'afficher dans l'application."""
+    rep = _appel(url, jeton, {"action": "lire", "id": _id_valide(id_fichier)}, 120)
+    return rep.get("nom", ""), rep.get("type", ""), base64.b64decode(rep.get("donnees", ""))
+
+
+def entreprises_archivees(url: str, jeton: str) -> list[str]:
+    return _appel(url, jeton, {"action": "archives", "entreprise": ""}).get("entreprises", [])
+
+
+def archives(url: str, jeton: str, entreprise: str) -> list[dict]:
+    """Documents archivés d'une entreprise : id, nom, url, date, taille, type, description, annee, mois."""
+    return _appel(url, jeton, {"action": "archives", "entreprise": entreprise}, 120).get("fichiers", [])
+
+
+def montant_du_nom(nom: str) -> float | None:
+    """« BOSSA (10-12-26) - 45,50 €.pdf » -> 45.5."""
+    m = re.search(r"(\d+(?:,\d{1,2})?) €", nom or "")
+    return float(m.group(1).replace(",", ".")) if m else None
 
 
 def lister(url: str, jeton: str, maxi: int = 15) -> list[dict]:
