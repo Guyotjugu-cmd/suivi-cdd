@@ -164,13 +164,54 @@ if not config.APP_PASSWORD and not config.SANS_MOT_DE_PASSE:
     st.error("Application verrouillée : aucun mot de passe n'est défini. Ajoutez APP_PASSWORD dans les Secrets.")
     st.stop()
 
-# Déconnexion automatique après une période sans activité
+# « Rester connecté sur cet appareil » : jeton signé gardé dans un cookie du navigateur.
+# La clé dépend du mot de passe : changer APP_PASSWORD déconnecte tous les appareils.
+COOKIE = "rotta_appareil"
+
+
+def _signer(expire: int) -> str:
+    cle = hashlib.sha256(b"rotta-appareil|" + config.APP_PASSWORD.encode()).digest()
+    return hmac.new(cle, str(expire).encode(), hashlib.sha256).hexdigest()
+
+
+def jeton_appareil(jours: int = config.SESSION_JOURS) -> str:
+    expire = int(time.time()) + jours * 86400
+    return f"{expire}.{_signer(expire)}"
+
+
+def jeton_valide(jeton: str | None) -> bool:
+    try:
+        expire, signature = str(jeton).split(".", 1)
+        return int(expire) > time.time() and hmac.compare_digest(signature, _signer(int(expire)))
+    except (ValueError, TypeError):
+        return False
+
+
+def ecrire_cookie(valeur: str, secondes: int) -> None:
+    """Pose (ou efface, secondes=0) le cookie de l'appareil."""
+    st.html(f"<script>document.cookie = '{COOKIE}={valeur}; Max-Age={secondes}; Path=/; Secure; "
+            "SameSite=Lax';</script>", unsafe_allow_javascript=True)
+
+
+ss_ = st.session_state
+if config.APP_PASSWORD and not ss_.get("connecte") and not ss_.get("sortie_volontaire"):
+    try:
+        cookie = st.context.cookies.get(COOKIE)
+    except Exception:  # noqa: BLE001
+        cookie = None
+    if jeton_valide(cookie):
+        ss_.clear()
+        ss_["connecte"] = True
+        ss_["appareil"] = True
+        ss_["poser_cookie"] = True  # prolonge la validité (Safari limite les cookies à 7 jours sans visite)
+
+# Déconnexion automatique après une période sans activité (sauf appareil mémorisé)
 _maintenant = time.time()
-if st.session_state.get("connecte") and _maintenant - st.session_state.get("activite", _maintenant) > \
-        config.DELAI_INACTIVITE_MIN * 60:
-    st.session_state.clear()
-    st.session_state["deconnecte_inactivite"] = True
-st.session_state["activite"] = _maintenant
+if ss_.get("connecte") and not ss_.get("appareil") and \
+        _maintenant - ss_.get("activite", _maintenant) > config.DELAI_INACTIVITE_MIN * 60:
+    ss_.clear()
+    ss_["deconnecte_inactivite"] = True
+ss_["activite"] = _maintenant
 
 if config.APP_PASSWORD and not st.session_state.get("connecte"):
     st.markdown(
@@ -196,7 +237,14 @@ if config.APP_PASSWORD and not st.session_state.get("connecte"):
         st.markdown(f'<div class="logo-connexion"><img src="data:image/png;base64,{LOGO_B64}" alt="ROTTA">'
                     '<div class="trait"></div><p>Espace paie · Salariés CDD</p></div>', unsafe_allow_html=True)
         with st.form("form_connexion", border=False):
-            mdp = st.text_input("Mot de passe", type="password", placeholder="Votre mot de passe")
+            # Identifiant + autocomplete : permet à Safari de proposer le mot de passe enregistré
+            # dans « Mots de passe » (iCloud) et de le remplir avec Face ID / Touch ID.
+            st.text_input("Identifiant", value="rotta", autocomplete="username", max_chars=60)
+            mdp = st.text_input("Mot de passe", type="password", placeholder="Votre mot de passe",
+                                autocomplete="current-password")
+            rester = st.checkbox(f"Rester connecté sur cet appareil ({config.SESSION_JOURS} jours)", value=True,
+                                 help="À ne cocher que sur votre iPad ou ordinateur personnel, protégé par "
+                                      "Face ID / Touch ID ou un code.")
             ok = st.form_submit_button("Se connecter", type="primary", width="stretch", icon=":material/lock_open:")
         if st.session_state.pop("deconnecte_inactivite", False):
             st.info(f"Déconnecté après {config.DELAI_INACTIVITE_MIN} minutes d'inactivité.")
@@ -208,11 +256,18 @@ if config.APP_PASSWORD and not st.session_state.get("connecte"):
                 st.session_state.clear()  # nouvelle session propre
                 st.session_state["connecte"] = True
                 st.session_state["activite"] = time.time()
+                st.session_state["appareil"] = rester
+                st.session_state["poser_cookie"] = rester
                 st.rerun()
             _echec()
             st.error("Mot de passe incorrect.")
+    if st.session_state.get("sortie_volontaire"):
+        ecrire_cookie("", 0)  # oublie cet appareil
     st.markdown('<p class="pied-connexion">Accès réservé · ROTTA Gestion administrative</p>', unsafe_allow_html=True)
     st.stop()
+
+if st.session_state.pop("poser_cookie", False):
+    ecrire_cookie(jeton_appareil(), config.SESSION_JOURS * 86400)
 
 # --------------------------------------------------------------------------- connexion
 if not config.SHEET:
@@ -473,8 +528,10 @@ if page == "accueil":
         fenetre_nouveau_mois(onglets, onglet)
     if a[1].button("Actualiser les données", icon=":material/refresh:", width="stretch"):
         actualiser()
-    if config.APP_PASSWORD and st.button("Se déconnecter", icon=":material/logout:", type="tertiary"):
+    if config.APP_PASSWORD and st.button("Se déconnecter", icon=":material/logout:", type="tertiary",
+                                         help="Ferme la session et oublie cet appareil."):
         st.session_state.clear()
+        st.session_state["sortie_volontaire"] = True  # ne pas se reconnecter avec l'ancien cookie
         st.rerun()
 
 # --------------------------------------------------------------------------- entreprise

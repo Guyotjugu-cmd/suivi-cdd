@@ -71,6 +71,8 @@ DRIVE_JETON = _reglage("DRIVE_JETON", "")
 
 # Déconnexion automatique après ce nombre de minutes sans activité.
 DELAI_INACTIVITE_MIN = int(_reglage("DELAI_INACTIVITE_MIN", "30") or 30)
+# « Rester connecté sur cet appareil » : durée de validité, prolongée à chaque visite.
+SESSION_JOURS = int(_reglage("SESSION_JOURS", "30") or 30)
 # Utilisation locale sans mot de passe (à ne jamais activer en ligne).
 SANS_MOT_DE_PASSE = _reglage("AUTORISER_SANS_MOT_DE_PASSE", "") == "1"
 
