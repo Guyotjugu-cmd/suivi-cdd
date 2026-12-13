@@ -176,6 +176,16 @@ def reprendre(url: str, jeton: str, entreprise: str, maxi: int = 25) -> dict:
     return _appel(url, jeton, {"action": "reprendre", "entreprise": entreprise, "max": maxi}, 300)
 
 
+def etat_sauvegarde(url: str, jeton: str, entreprise: str) -> dict:
+    """{dossier, total, sauvegardes, nbManquants, manquants, auto} pour le dossier partagé de l'entreprise."""
+    return _appel(url, jeton, {"action": "etat", "entreprise": entreprise}, 120)
+
+
+def activer_auto(url: str, jeton: str) -> bool:
+    """Active la sauvegarde automatique (toutes les 30 minutes) dans le script Google."""
+    return bool(_appel(url, jeton, {"action": "activerAuto"}).get("auto"))
+
+
 def montant_du_nom(nom: str) -> float | None:
     """« BOSSA (10-12-26) - 45,50 €.pdf » -> 45.5."""
     m = re.search(r"(\d+(?:,\d{1,2})?) €", nom or "")

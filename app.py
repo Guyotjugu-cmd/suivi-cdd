@@ -745,6 +745,7 @@ def fenetre_reprise(ent: str) -> None:
                 break
         ss.pop("archives_docs", None)
         ss.pop("archives_entreprises", None)
+        ss.pop("etat_sauvegarde", None)
         ss["doc_salarie_ok"] = (f"Historique de {ent} archivé : {copies} document(s) copié(s)"
                                 + (f", {ignores} déjà présent(s) ou trop lourd(s)" if ignores else "") + ".")
         st.rerun()
@@ -994,6 +995,7 @@ if page == "archives":
         defaut = next((e for e in ents if e.upper() == str(nom).upper()), ents[0])
         ent_a = a1.pills("Dossier d'archives", ents, default=defaut, key=f"archive_ent_{nom}") or defaut
         if a2.button("Actualiser", icon=":material/refresh:", width="stretch"):
+            ss.pop("etat_sauvegarde", None)
             ss.pop("archives_docs", None)
             ss.pop("archives_entreprises", None)
             st.rerun()
@@ -1020,10 +1022,49 @@ if page == "archives":
                 except drive.ErreurDrive:
                     ss["drive_config"] = {}
             if ss["drive_config"].get(ent_a.strip().upper()):
-                if st.button(f"Archiver l'historique du dossier Drive de {ent_a}", icon=":material/history:",
-                             help="Copie dans ces archives les factures et tickets déjà présents dans le dossier "
-                                  "Drive de l'entreprise (une seule fois par document)."):
-                    fenetre_reprise(ent_a)
+                etats = ss.setdefault("etat_sauvegarde", {})
+                if ent_a not in etats:
+                    try:
+                        with st.spinner("Vérification de la sauvegarde…"):
+                            etats[ent_a] = drive.etat_sauvegarde(C.DRIVE_URL, C.DRIVE_JETON, ent_a)
+                    except drive.ErreurDrive as err:
+                        etats[ent_a] = {"erreur": str(err)}
+                et = etats[ent_a]
+                if et.get("erreur"):
+                    st.caption(f"Vérification de la sauvegarde impossible : {et['erreur']}")
+                elif et.get("dossier"):
+                    dossier_p = html.escape(str(et["dossier"]))
+                    if not et.get("nbManquants"):
+                        st.markdown(
+                            f'<div class="carte-info ok"><span class="tag-carte">SAUVEGARDE ✓</span><p>Les '
+                            f'<b>{et.get("total", 0)}</b> document(s) du dossier partagé « {dossier_p} » sont tous '
+                            "copiés dans vos archives. Ils restent ici même si la comptable les supprime du "
+                            "dossier partagé.</p></div>", unsafe_allow_html=True)
+                    else:
+                        noms_m = ", ".join(html.escape(x) for x in et.get("manquants", [])[:8])
+                        st.markdown(
+                            f'<div class="carte-info warning"><span class="tag-carte">À SAUVEGARDER</span><p>'
+                            f'<b>{et["nbManquants"]}</b> document(s) du dossier partagé « {dossier_p} » ne sont pas '
+                            f"encore dans vos archives : {noms_m}{'…' if et['nbManquants'] > 8 else ''}</p></div>",
+                            unsafe_allow_html=True)
+                    b1, b2 = st.columns(2)
+                    if b1.button("Archiver maintenant" if et.get("nbManquants") else "Vérifier / archiver à nouveau",
+                                 icon=":material/history:", width="stretch",
+                                 type="primary" if et.get("nbManquants") else "secondary"):
+                        ss["etat_sauvegarde"] = {}
+                        fenetre_reprise(ent_a)
+                    if et.get("auto"):
+                        b2.markdown("<p class='tuile-detail' style='margin-top:.6rem'>🔄 Sauvegarde automatique active : "
+                                    "toutes les 30 minutes, ce qui arrive dans le dossier partagé (par vous, le client "
+                                    "ou la comptable) est copié ici.</p>", unsafe_allow_html=True)
+                    elif b2.button("Activer la sauvegarde automatique", icon=":material/autorenew:", width="stretch"):
+                        try:
+                            drive.activer_auto(C.DRIVE_URL, C.DRIVE_JETON)
+                            ss["etat_sauvegarde"] = {}
+                            st.rerun()
+                        except drive.ErreurDrive as err:
+                            st.error(f"{err} — Dans Apps Script, choisissez la fonction « activerArchivageAuto » "
+                                     "puis ▶ Exécuter, et acceptez l'autorisation.")
             docs = [d for d in tous_docs if d.get("axe", "factures") == "factures"]
             annees = sorted({d["annee"] for d in docs if d.get("annee")}, reverse=True)
             with st.container(border=True):
