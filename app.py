@@ -21,6 +21,7 @@ import drive
 import config
 import indicateurs as ind
 import logos
+import coins as coins_ui
 import scan
 import sheets
 
@@ -880,45 +881,97 @@ if page == "docs":
                 libelle = "Envoyer sur le Drive"
             else:
                 st.markdown(
-                    "<p class='tuile-detail'>Touchez « Browse files » puis <b>Prendre une photo</b> : une photo par page. "
-                    "Posez le ticket à plat sur un fond foncé, bien éclairé. Les bords sont détectés et le document "
-                    "est redressé automatiquement, puis tout est réuni en un seul PDF.</p>", unsafe_allow_html=True)
+                    "<p class='tuile-detail'>1. Touchez « Browse files » puis <b>Prendre une photo</b> (une photo par "
+                    "page ; vous pouvez en ajouter plusieurs). 2. Vérifiez le cadre doré : <b>déplacez les 4 coins avec "
+                    "le doigt</b> s'il ne suit pas les bords du document. 3. Envoyez : tout est réuni en un seul PDF."
+                    "</p>", unsafe_allow_html=True)
                 photos = st.file_uploader("Pages à scanner", type=["jpg", "jpeg", "png", "heic", "heif", "webp"],
                                           accept_multiple_files=True, key=f"scan_{ss['depot_n']}")
-                o1, o2 = st.columns([2, 1.2], vertical_alignment="bottom")
-                rendu = o1.segmented_control("Rendu", scan.RENDUS, default=scan.RENDUS[0], key="scan_rendu") \
+                rendu = st.segmented_control("Rendu", scan.RENDUS, default=scan.RENDUS[0], key="scan_rendu") \
                     or scan.RENDUS[0]
-                recadrer = o2.toggle("Recadrage auto", value=True, key="scan_recadrer")
-                if photos:
-                    memo = ss.setdefault("scan_memo", {})
-                    pages, avertis = [], []
-                    with st.spinner("Traitement des pages…"):
-                        for i, ph in enumerate(photos, 1):
-                            contenu = ph.getvalue()
-                            if len(contenu) > drive.TAILLE_MAX:
-                                avertis.append(f"Page {i} : photo trop lourde (20 Mo max).")
-                                continue
-                            cle = (hashlib.sha256(contenu).hexdigest(), rendu, recadrer)
-                            if cle not in memo:
-                                try:
-                                    memo[cle] = scan.traiter(contenu, rendu, recadrer)
-                                except scan.ErreurScan as err:
-                                    avertis.append(f"Page {i} : {err}")
-                                    continue
-                            page, detecte = memo[cle]
-                            pages.append(page)
-                            if recadrer and not detecte:
-                                avertis.append(f"Page {i} : bords du document non trouvés, photo gardée entière.")
-                    for a in avertis:
-                        st.caption("⚠️ " + a)
-                    if pages:
-                        cols = st.columns(5)
-                        for i, page in enumerate(pages):
-                            cols[i % len(cols)].image(scan.apercu(page), caption=f"Page {i + 1}", width="stretch")
-                        a_envoyer = [("scan.pdf", scan.en_pdf(pages))]
+                etat_scan = ss.setdefault("scan_etat", {})  # empreinte -> {rot, coins, trouve, v}
+                pages_photo = []
+                for ph in photos or []:
+                    contenu = ph.getvalue()
+                    if len(contenu) > drive.TAILLE_MAX:
+                        st.caption(f"⚠️ « {ph.name} » : photo trop lourde (20 Mo max), ignorée.")
+                        continue
+                    pages_photo.append((hashlib.sha256(contenu).hexdigest()[:20], contenu))
+                if pages_photo:
+                    n_pages = len(pages_photo)
+                    choix_p = 0
+                    if n_pages > 1:
+                        choix_p = st.segmented_control(
+                            "Page à vérifier", list(range(n_pages)), default=0, key=f"scan_page_{ss['depot_n']}",
+                            format_func=lambda k: f"Page {k + 1}") or 0
+                        choix_p = min(choix_p, n_pages - 1)
+                    empreinte_p, contenu_p = pages_photo[choix_p]
+                    et_p = etat_scan.setdefault(empreinte_p, {"rot": 0, "coins": None, "trouve": False, "v": 0})
+                    try:
+                        photo_p = scan.ouvrir(contenu_p, et_p["rot"])
+                        if et_p["coins"] is None:
+                            with st.spinner("Recherche des bords du document…"):
+                                trouves = scan.detecter(photo_p)
+                            et_p["trouve"] = trouves is not None
+                            et_p["coins"] = trouves or [[0.06, 0.06], [0.94, 0.06], [0.94, 0.94], [0.06, 0.94]]
+                    except scan.ErreurScan as err:
+                        st.error(str(err))
+                        photo_p = None
+                    if photo_p is not None:
+                        if et_p["trouve"]:
+                            st.caption("✅ Bords trouvés automatiquement. Ajustez les coins si besoin.")
+                        else:
+                            st.caption("👉 Bords non trouvés : placez les 4 coins dorés sur les coins du document.")
+                        e1, e2 = st.columns([3, 2])
+                        with e1:
+                            et_p["coins"] = coins_ui.editeur_coins(
+                                scan.jpeg(photo_p, 1100), et_p["coins"], f"{empreinte_p}_{et_p['rot']}_{et_p['v']}")
+                            r1, r2, r3, r4 = st.columns(4)
+                            if r1.button("", icon=":material/rotate_left:", help="Pivoter à gauche",
+                                         key=f"rg_{empreinte_p}", width="stretch"):
+                                et_p.update(rot=(et_p["rot"] - 90) % 360, coins=None, v=et_p["v"] + 1)
+                                st.rerun()
+                            if r2.button("", icon=":material/rotate_right:", help="Pivoter à droite",
+                                         key=f"rd_{empreinte_p}", width="stretch"):
+                                et_p.update(rot=(et_p["rot"] + 90) % 360, coins=None, v=et_p["v"] + 1)
+                                st.rerun()
+                            if r3.button("Auto", icon=":material/auto_fix_high:", help="Détecter à nouveau les bords",
+                                         key=f"ra_{empreinte_p}", width="stretch"):
+                                et_p.update(coins=None, v=et_p["v"] + 1)
+                                st.rerun()
+                            if r4.button("Entière", icon=":material/fullscreen:", help="Garder la photo entière",
+                                         key=f"re_{empreinte_p}", width="stretch"):
+                                et_p.update(coins=[list(c) for c in scan.TOUT], trouve=True, v=et_p["v"] + 1)
+                                st.rerun()
+                        with e2:
+                            st.markdown("<p class='tuile-detail'>RÉSULTAT</p>", unsafe_allow_html=True)
+                            memo = ss.setdefault("scan_memo", {})
+                            cle_memo = (empreinte_p, et_p["rot"], str(et_p["coins"]), rendu)
+                            if cle_memo not in memo:
+                                if len(memo) > 12:
+                                    memo.clear()
+                                with st.spinner("Préparation de la page…"):
+                                    page_p, _ = scan.traiter(contenu_p, rendu, et_p["coins"], et_p["rot"])
+                                memo[cle_memo] = scan.apercu(page_p, 900)
+                            st.image(memo[cle_memo], width="stretch")
+                    if n_pages > 1:
+                        st.caption(f"{n_pages} pages : vérifiez chacune avec « Page à vérifier ». Les pages non "
+                                   "ouvertes utilisent la détection automatique.")
+                    a_envoyer = [("scan.pdf", b"")]  # le PDF est fabriqué au moment de l'envoi
                 libelle = "Envoyer le scan (PDF)"
             envoyer = st.button(libelle, icon=":material/cloud_upload:", type="primary",
                                 width="stretch", disabled=not a_envoyer)
+        if envoyer and a_envoyer and mode == "Scanner":
+            try:
+                with st.spinner("Fabrication du PDF…"):
+                    pages_pdf = []
+                    for empreinte_x, contenu_x in pages_photo:
+                        et_x = etat_scan.get(empreinte_x) or {"rot": 0, "coins": None}
+                        pages_pdf.append(scan.traiter(contenu_x, rendu, et_x.get("coins"), et_x.get("rot", 0))[0])
+                    a_envoyer = [("scan.pdf", scan.en_pdf(pages_pdf))]
+            except scan.ErreurScan as err:
+                st.error(str(err))
+                a_envoyer = []
         if envoyer and a_envoyer:
             envoyes, erreurs = [], []
             with st.spinner("Envoi vers Google Drive…"):
@@ -944,6 +997,7 @@ if page == "docs":
             if envoyes:
                 ss["depot_n"] += 1  # vide la zone de dépôt
                 ss.pop("scan_memo", None)  # efface les pages scannées de la mémoire
+                ss.pop("scan_etat", None)
             st.rerun()
         envoyes, erreurs = ss.pop("depot_resultat", ([], []))
         for nom_f, url in envoyes:
