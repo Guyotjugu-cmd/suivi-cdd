@@ -1540,8 +1540,19 @@ if page == "cotis":
     except Exception as err:  # noqa: BLE001
         entete("Cotisation salariale", AUJOURDHUI)
         compte = (C.GOOGLE_INFO or {}).get("client_email", "le compte de service")
-        st.error(f"Lecture impossible : {err}")
-        st.info(f"Vérifiez que le Google Sheet est partagé (rôle Éditeur) avec {compte}.")
+        texte = str(err)
+        if type(err).__name__ == "SpreadsheetNotFound" or not texte.strip():
+            st.error("Le Google Sheet des cotisations est introuvable : il n'est pas encore partagé avec "
+                     "l'application, ou l'adresse dans les Secrets n'est pas la bonne.")
+        elif "not supported for this document" in texte or "FAILED_PRECONDITION" in texte:
+            st.error("Ce fichier est un fichier Excel (.xlsx) : l'application ne peut pas le lire. Ouvrez-le, puis "
+                     "Fichier → Enregistrer au format Google Sheets, partagez la copie et mettez son adresse "
+                     "dans les Secrets.")
+        elif "PERMISSION_DENIED" in texte or "403" in texte:
+            st.error("Accès refusé : le Google Sheet n'est pas partagé avec l'application en tant qu'Éditeur.")
+        else:
+            st.error(f"Lecture impossible : {type(err).__name__} {texte}")
+        st.info(f"Partagez le Google Sheet (bouton Partager, rôle Éditeur) avec : {compte}")
         st.stop()
 
     entete("Cotisation salariale", sim.titre or AUJOURDHUI)
