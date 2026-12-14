@@ -8,6 +8,7 @@ import base64
 import hashlib
 import hmac
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 import html
 from datetime import date
@@ -291,7 +292,7 @@ def get_classeur() -> sheets.Classeur:
     return sheets.Classeur.connecter(config.SHEET, config.GOOGLE_INFO or config.CREDENTIALS_FILE)
 
 
-@st.cache_data(ttl=60, show_spinner="Lecture du Google Sheet…")
+@st.cache_data(ttl=300, show_spinner="Lecture du Google Sheet…")
 def get_tables(_classeur: sheets.Classeur, version: int) -> dict[str, sheets.Table]:
     return _classeur.tables()
 
@@ -887,7 +888,7 @@ if page == "docs":
                     "</p>", unsafe_allow_html=True)
                 photos = st.file_uploader("Pages à scanner", type=["jpg", "jpeg", "png", "heic", "heif", "webp"],
                                           accept_multiple_files=True, key=f"scan_{ss['depot_n']}")
-                rendu = st.segmented_control("Rendu", scan.RENDUS, default=scan.RENDUS[0], key="scan_rendu") \
+                rendu = st.segmented_control("Rendu", scan.RENDUS, default=scan.RENDUS[0], key="scan_rendu_v2") \
                     or scan.RENDUS[0]
                 etat_scan = ss.setdefault("scan_etat", {})  # empreinte -> {rot, coins, trouve, v}
                 pages_photo = []
@@ -1035,6 +1036,34 @@ if page == "archives":
         if msg := ss.pop("doc_salarie_ok", None):
             st.success(msg, icon=":material/check_circle:")
         ss.pop("relire_docs", None)
+        # Première ouverture : les lectures du Drive partent en même temps (au lieu de l'une après l'autre).
+        ent_prevue = ss.get(f"archive_ent_{nom}") or nom
+        a_lire = {}
+        if "archives_entreprises" not in ss:
+            a_lire["ents"] = (drive.entreprises_archivees, ())
+        if "drive_config" not in ss:
+            a_lire["config"] = (drive.config, ())
+        if ent_prevue not in ss.get("archives_docs", {}):
+            a_lire["docs"] = (drive.archives, (ent_prevue,))
+        if ent_prevue not in ss.get("etat_sauvegarde", {}):
+            a_lire["etat"] = (drive.etat_sauvegarde, (ent_prevue,))
+        if len(a_lire) > 1:
+            with st.spinner("Lecture des archives…"), ThreadPoolExecutor(len(a_lire)) as pool:
+                taches = {k: pool.submit(f, C.DRIVE_URL, C.DRIVE_JETON, *args) for k, (f, args) in a_lire.items()}
+                res = {}
+                for k, t in taches.items():
+                    try:
+                        res[k] = t.result()
+                    except Exception:  # noqa: BLE001 - on relira normalement plus bas
+                        pass
+            if "ents" in res:
+                ss["archives_entreprises"] = res["ents"]
+            if "config" in res:
+                ss["drive_config"] = res["config"]
+            if "docs" in res:
+                ss.setdefault("archives_docs", {})[ent_prevue] = res["docs"]
+            if "etat" in res and ss.get("drive_config", {}).get(ent_prevue.strip().upper()):
+                ss.setdefault("etat_sauvegarde", {})[ent_prevue] = res["etat"]
         if "archives_entreprises" not in ss:
             try:
                 ss["archives_entreprises"] = drive.entreprises_archivees(C.DRIVE_URL, C.DRIVE_JETON)

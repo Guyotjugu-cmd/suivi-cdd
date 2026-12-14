@@ -337,8 +337,34 @@ class Classeur:
     def tables(self) -> dict[str, Table]:
         """Tous les tableaux de salariés de tous les onglets, par identifiant « onglet › nom »."""
         out: dict[str, Table] = {}
-        for ws in self._sh.worksheets():
-            for t in lire_feuille(ws):
+        titres = [ws.title for ws in self._sh.worksheets()]
+        if not titres:
+            return out
+        # Deux requêtes pour tout le classeur (valeurs + formules) au lieu de deux par onglet.
+        plages = ["'" + t.replace("'", "''") + "'" for t in titres]
+        try:
+            from gspread.utils import fill_gaps
+
+            def lot(rendu: str) -> list[list[list]]:
+                rep = self._sh.values_batch_get(plages, params={"valueRenderOption": rendu})
+                out_ = []
+                for v in rep.get("valueRanges", []):
+                    try:
+                        out_.append(fill_gaps(v.get("values", [[]])))
+                    except KeyError:
+                        out_.append([[]])
+                return out_
+
+            valeurs, formules = lot("UNFORMATTED_VALUE"), lot("FORMULA")
+            if len(valeurs) != len(titres) or len(formules) != len(titres):
+                raise ValueError("réponse incomplète")
+        except Exception:  # noqa: BLE001 - repli sûr : lecture onglet par onglet
+            for ws in self._sh.worksheets():
+                for t in lire_feuille(ws):
+                    out[t.titre] = t
+            return out
+        for titre, v, f in zip(titres, valeurs, formules):
+            for t in analyser_onglet(titre, v, f):
                 out[t.titre] = t
         return out
 
