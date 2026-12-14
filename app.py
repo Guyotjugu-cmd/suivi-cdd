@@ -23,6 +23,7 @@ import config
 import indicateurs as ind
 import logos
 import coins as coins_ui
+import cotisations as co
 import scan
 import sheets
 
@@ -424,6 +425,7 @@ PAGES = [
     ("saisie", "Saisie", ":material/edit_note:"),
     ("docs", "Documents", ":material/upload_file:"),
     ("archives", "Archives", ":material/inventory_2:"),
+    ("cotis", "Cotisations", ":material/calculate:"),
     ("ia", "Assistant", ":material/smart_toy:"),
 ]
 with st.container(key="nav"):
@@ -1504,6 +1506,182 @@ if page == "saisie":
                 actualiser()
 
 # --------------------------------------------------------------------------- assistant IA
+# --------------------------------------------------------------------------- cotisation salariale
+@st.cache_resource(show_spinner="Connexion au Google Sheet des cotisations…")
+def get_cotisations(cible: str) -> co.Cotisations:
+    return co.Cotisations.connecter(cible, config.GOOGLE_INFO or config.CREDENTIALS_FILE)
+
+
+@st.cache_data(ttl=300, show_spinner="Lecture de la simulation…")
+def get_simulation(cible: str, version: int) -> tuple[str, dict]:
+    c = get_cotisations(cible)
+    onglet = c.onglet()
+    return onglet, c._grille(onglet)
+
+
+if page == "cotis":
+    ss.setdefault("cotis_version", 0)
+    ss.setdefault("cotis_vides", co.LIGNES_VIDES)
+    if not C.COTISATIONS_SHEET:
+        entete("Cotisation salariale", AUJOURDHUI)
+        compte = (C.GOOGLE_INFO or {}).get("client_email", "l'adresse du compte de service")
+        st.markdown(
+            '<div class="carte-info info"><span class="tag-carte">GOOGLE SHEET NON RELIÉ</span>'
+            "<p>1. Dans le Google Sheet de simulation des cotisations, appuyez sur <b>Partager</b> et ajoutez "
+            f"<b>{html.escape(compte)}</b> avec le rôle <b>Éditeur</b>.<br>"
+            "2. Dans les Secrets de l'application, ajoutez la ligne <b>COTISATIONS_SHEET_URL = \"…\"</b> "
+            "avec l'adresse de ce Google Sheet, puis redémarrez l'application.</p></div>",
+            unsafe_allow_html=True,
+        )
+        st.stop()
+    try:
+        onglet_c, grille_c = get_simulation(C.COTISATIONS_SHEET, ss["cotis_version"])
+        sim = co.analyser(onglet_c, grille_c, ss["cotis_vides"])
+    except Exception as err:  # noqa: BLE001
+        entete("Cotisation salariale", AUJOURDHUI)
+        compte = (C.GOOGLE_INFO or {}).get("client_email", "le compte de service")
+        st.error(f"Lecture impossible : {err}")
+        st.info(f"Vérifiez que le Google Sheet est partagé (rôle Éditeur) avec {compte}.")
+        st.stop()
+
+    entete("Cotisation salariale", sim.titre or AUJOURDHUI)
+    st.caption("Page « Simulation » du Google Sheet des cotisations. Vous pouvez saisir uniquement les cases "
+               "sans formule ; les résultats sont recalculés par le Google Sheet après l'enregistrement. "
+               "Rien n'est écrit avant « Enregistrer ».")
+    if msg := ss.pop("cotis_ok", None):
+        st.success(msg, icon=":material/check_circle:")
+    if refus_c := ss.pop("cotis_refus", None):
+        st.warning("Ces cases contiennent une formule et n'ont pas été modifiées : " + ", ".join(refus_c))
+    v_c = ss["cotis_version"]
+    nouvelles: dict[tuple[int, int], object] = {}
+
+    if sim.parametres:
+        section("Période")
+        cols_p = st.columns(min(3, len(sim.parametres)))
+        for i, p in enumerate(sim.parametres):
+            with cols_p[i % len(cols_p)]:
+                val = p.cellule.valeur
+                if not p.modifiable:
+                    st.metric(p.libelle, p.cellule.affiche or "—", border=True,
+                              help=(p.note + " " if p.note else "") + "Calculé par le Google Sheet (formule).")
+                elif p.cellule.choix:
+                    opts = p.cellule.choix
+                    nouvelles[(p.ligne, p.col)] = st.selectbox(
+                        p.libelle, opts, index=opts.index(val) if val in opts else None, help=p.note or None,
+                        key=f"cotis_p_{p.ligne}_{p.col}_{v_c}")
+                elif isinstance(val, (int, float)) or val is None:
+                    entier = isinstance(val, int) or (isinstance(val, float) and val.is_integer()
+                                                      and "€" not in p.cellule.affiche)
+                    nouvelles[(p.ligne, p.col)] = st.number_input(
+                        p.libelle + (" (€)" if "€" in p.cellule.affiche else ""),
+                        value=(int(val) if entier else float(val)) if val is not None else None,
+                        step=1 if entier else 0.01, format="%d" if entier else "%.2f", help=p.note or None,
+                        key=f"cotis_p_{p.ligne}_{p.col}_{v_c}")
+                else:
+                    nouvelles[(p.ligne, p.col)] = st.text_input(p.libelle, value=str(val), help=p.note or None,
+                                                                key=f"cotis_p_{p.ligne}_{p.col}_{v_c}")
+
+    if sim.totaux:
+        section("Totaux de l'équipe")
+        for debut in range(0, len(sim.totaux), 4):
+            cols_t = st.columns(4)
+            for j, (t, aff) in enumerate(sim.totaux[debut:debut + 4]):
+                cols_t[j].metric(t, aff, border=True)
+
+    section("Saisie par salarié")
+    groupes = list(dict.fromkeys(c.groupe for c in sim.colonnes if c.groupe))
+    premier_groupe = sim.colonnes[0].groupe
+    choisis = st.pills("Colonnes affichées", groupes, selection_mode="multi",
+                       default=groupes[:2], key="cotis_groupes") or groupes[:1]
+    vues = [c for c in sim.colonnes if c is sim.colonnes[0] or c.groupe in choisis or not c.groupe]
+    titres_uniques: dict[int, str] = {}
+    for c in vues:
+        t = c.titre if c.modifiable else f"{c.titre} ·"
+        while t in titres_uniques.values():
+            t += " "
+        titres_uniques[c.col] = t
+
+    def valeur_affichee(c: co.Colonne, cel: co.Cellule):
+        if not c.modifiable:
+            return cel.affiche
+        if c.genre == "nombre":
+            return float(cel.valeur) if isinstance(cel.valeur, (int, float)) else None
+        return "" if co.vide(cel.valeur) else str(cel.valeur)
+
+    tableau = pd.DataFrame(
+        [{titres_uniques[c.col]: valeur_affichee(c, sim.cellule(r, c.col)) for c in vues} for r in sim.lignes]
+    )
+    for c in vues:  # colonnes de nombres vides : type numérique, sinon la saisie serait refusée
+        if c.modifiable and c.genre == "nombre":
+            tableau[titres_uniques[c.col]] = pd.to_numeric(tableau[titres_uniques[c.col]], errors="coerce").astype(float)
+    config_c = {}
+    for c in vues:
+        t = titres_uniques[c.col]
+        aide = f"{c.groupe} · " if c.groupe else ""
+        if not c.modifiable:
+            config_c[t] = st.column_config.TextColumn(t, disabled=True, help=aide + "Calculé par le Google Sheet")
+        elif c.genre == "choix":
+            config_c[t] = st.column_config.SelectboxColumn(t, options=[""] + c.choix, help=aide + "À saisir")
+        elif c.genre == "nombre":
+            fmt = {"euro": "%.2f €", "pourcent": "percent"}.get(c.format, "%g")
+            config_c[t] = st.column_config.NumberColumn(t, format=fmt, help=aide + "À saisir")
+        else:
+            config_c[t] = st.column_config.TextColumn(t, help=aide + "À saisir")
+    st.caption("Colonnes à saisir : celles avec le crayon. Les colonnes marquées « · » sont calculées par le "
+               "Google Sheet. « None » signifie case vide. Touchez deux fois une case pour la modifier.")
+    edite_c = st.data_editor(tableau, key=f"cotis_tab_{v_c}_{ss['cotis_vides']}_{'|'.join(choisis)}",
+                             hide_index=True, num_rows="fixed", width="stretch", column_config=config_c,
+                             disabled=[titres_uniques[c.col] for c in vues if not c.modifiable])
+    for i, r in enumerate(sim.lignes):
+        for c in vues:
+            if c.modifiable:
+                nouvelles[(r, c.col)] = edite_c.iloc[i][titres_uniques[c.col]]
+    if st.button("Ajouter une ligne vide", icon=":material/add:"):
+        ss["cotis_vides"] += 1
+        st.rerun()
+
+    modifs_c, refus_avant = co.changements(sim, nouvelles)
+    noms_col = {c.col: c.titre for c in sim.colonnes} | {p.col: p.libelle for p in sim.parametres}
+    libelles_p = {(p.ligne, p.col): p.libelle for p in sim.parametres}
+    if refus_avant:
+        st.warning("Ces cases contiennent une formule et ne peuvent pas être modifiées : " + ", ".join(refus_avant))
+    if modifs_c:
+        with st.container(border=True):
+            st.markdown(f"**{len(modifs_c)} modification(s) en attente**")
+            premiere = sim.colonnes[0].col
+            st.dataframe(pd.DataFrame([{
+                "Case": f"{co.lettre(m.col)}{m.ligne}",
+                "Salarié / paramètre": libelles_p.get((m.ligne, m.col))
+                or str(sim.cellule(m.ligne, premiere).valeur or "(nouvelle ligne)"),
+                "Colonne": "" if (m.ligne, m.col) in libelles_p else noms_col.get(m.col, ""),
+                "Avant": "" if co.vide(m.avant) else str(m.avant),
+                "Après": "" if co.vide(m.apres) else str(m.apres)} for m in modifs_c]),
+                hide_index=True, width="stretch")
+            b1, b2 = st.columns(2)
+            if b1.button("Enregistrer dans le Google Sheet", icon=":material/save:", type="primary",
+                         width="stretch", key="cotis_enr"):
+                try:
+                    with st.spinner("Enregistrement…"):
+                        n_c, refus_c = get_cotisations(C.COTISATIONS_SHEET).ecrire(sim, modifs_c)
+                except Exception as err:  # noqa: BLE001
+                    st.error(f"Enregistrement impossible : {err}")
+                else:
+                    ss["cotis_ok"] = f"{n_c} case(s) enregistrée(s) dans le Google Sheet. Résultats recalculés."
+                    if refus_c:
+                        ss["cotis_refus"] = refus_c
+                    ss["cotis_version"] += 1
+                    st.rerun()
+            if b2.button("Annuler les modifications", width="stretch", key="cotis_annuler"):
+                ss["cotis_version"] += 1
+                st.rerun()
+    a1c, a2c = st.columns(2)
+    if a1c.button("Actualiser", icon=":material/refresh:", width="stretch", key="cotis_actu"):
+        ss["cotis_version"] += 1
+        st.rerun()
+    a2c.link_button("Ouvrir le Google Sheet", get_cotisations(C.COTISATIONS_SHEET).url,
+                    icon=":material/open_in_new:", width="stretch")
+
+
 if page == "ia":
     with st.container():
         if not C.ANTHROPIC_API_KEY:

@@ -65,6 +65,9 @@ APP_PASSWORD = _reglage("APP_PASSWORD")
 ANTHROPIC_API_KEY = _reglage("ANTHROPIC_API_KEY")
 ANTHROPIC_MODEL = _reglage("ANTHROPIC_MODEL", "claude-sonnet-5-5")
 
+# Second Google Sheet : simulation des cotisations salariales (page « Simulation »).
+COTISATIONS_SHEET = _reglage("COTISATIONS_SHEET_URL")
+
 # Google Drive (dépôt des factures et tickets) : adresse du script Apps Script et son jeton secret.
 DRIVE_URL = _reglage("DRIVE_URL", "")
 DRIVE_JETON = _reglage("DRIVE_JETON", "")
