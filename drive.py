@@ -76,6 +76,7 @@ def chemin_archive(jour: date, entreprise: str) -> list[str]:
 
 
 TYPES_SALARIE = ["DPAE", "Contrat de travail", "Autre"]
+TYPE_BULLETIN = "Bulletin de salaire"
 
 
 def deposer_salarie(url: str, jeton: str, entreprise: str, salarie: str, type_doc: str, jour: date, mime: str,
@@ -87,6 +88,21 @@ def deposer_salarie(url: str, jeton: str, entreprise: str, salarie: str, type_do
                                "archive": [propre(entreprise, 40), "Salariés", propre(salarie, 60)],
                                "donnees": base64.b64encode(contenu).decode(), "empreinte": empreinte(contenu),
                                "description": f"{type_doc} · {entreprise} · {salarie}"}, 120)
+
+
+def deposer_bulletin(url: str, jeton: str, entreprise: str, salarie: str, annee: int, mois: int,
+                     contenu: bytes) -> dict:
+    """Bulletin de salaire (PDF) : uniquement dans les archives, Entreprise / Salariés / Nom,
+    nommé « Bulletin de salaire - NOM (MM-AAAA).pdf »."""
+    if type_reel(contenu) != "application/pdf":
+        raise ErreurDrive("Les bulletins de salaire doivent être des PDF.")
+    nom = f"{TYPE_BULLETIN} - {propre(salarie, 60)} ({mois:02d}-{annee}).pdf"
+    return _appel(url, jeton, {"action": "deposer", "nom": nom, "type": "application/pdf", "entreprise": entreprise,
+                               "seulementArchive": True,
+                               "archive": [propre(entreprise, 40), "Salariés", propre(salarie, 60)],
+                               "donnees": base64.b64encode(contenu).decode(), "empreinte": empreinte(contenu),
+                               "description": f"{TYPE_BULLETIN} · {entreprise} · {salarie} · {annee}-{mois:02d}"},
+                  120)
 
 
 def verifier(nom: str, contenu: bytes) -> str:

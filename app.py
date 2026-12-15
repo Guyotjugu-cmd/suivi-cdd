@@ -23,6 +23,7 @@ import config
 import indicateurs as ind
 import logos
 import coins as coins_ui
+import bulletins as bu
 import cotisations as co
 import scan
 import sheets
@@ -1032,7 +1033,7 @@ if page == "archives":
         drive_non_relie()
     else:
         st.caption("Vos archives, dans « ROTTA – Archives » sur votre Drive (non partagé), classées par entreprise : "
-                   "les factures et tickets d'un côté, les documents des salariés (DPAE, contrats) de l'autre.")
+                   "les factures et tickets, les documents des salariés (DPAE, contrats) et les bulletins de salaire.")
         if nom_sup := ss.pop("suppression_ok", None):
             st.success(f"« {nom_sup} » a été mis à la corbeille du Drive.", icon=":material/delete:")
         if msg := ss.pop("doc_salarie_ok", None):
@@ -1096,9 +1097,11 @@ if page == "archives":
         for d in tous_docs:
             d["archive"] = True
             d["genre"] = (d.get("description") or "").split(" · ")[0].split("\n")[0] or "Autre"
-        axe = st.segmented_control("Partie", ["factures", "salaries"], default="factures", key="archive_axe",
+        axe = st.segmented_control("Partie", ["factures", "salaries", "bulletins"], default="factures",
+                                   key="archive_axe",
                                    format_func={"factures": "🧾 Factures et tickets",
-                                                "salaries": "👤 Salariés · DPAE et contrats"}.get) or "factures"
+                                                "salaries": "👤 Salariés · DPAE et contrats",
+                                                "bulletins": "💶 Bulletins de salaire"}.get) or "factures"
 
         if axe == "factures":
             if "drive_config" not in ss:
@@ -1188,6 +1191,143 @@ if page == "archives":
                 for d in liste:
                     taille = f"{(d.get('taille') or 0) / 1024:,.0f} Ko".replace(",", " ")
                     carte_document(d, f"a{d['id']}", f"{d['genre']} · {taille}")
+
+        elif axe == "bulletins":
+            ss.setdefault("bul_n", 0)
+            ss.setdefault("bul_analyse", {})
+            # Salariés de l'entreprise : mois choisi en haut d'abord, puis tous les autres mois et les dossiers.
+            vus_b: dict[str, str] = {}
+            du_mois_b = [str(n).strip() for t in du_mois.values() if t.nom.upper() == ent_a.upper()
+                         for n in t.salaries[C.COL_NOM]]
+            tous_mois_b = sorted({str(n).strip() for t in tables.values() if t.nom.upper() == ent_a.upper()
+                                  for n in t.salaries[C.COL_NOM]} | set(cache[ent_a]["salaries"]), key=str.casefold)
+            for x in du_mois_b + tous_mois_b:
+                if x and sheets.norm(x) not in vus_b:
+                    vus_b[sheets.norm(x)] = x
+            noms_b = list(vus_b.values())
+            periode_onglet = bu.mois_de_onglet(onglet)
+            buls = [d for d in tous_docs if d.get("axe") == "salaries" and d["genre"] == bu.TYPE]
+            for d in buls:
+                d["periode"] = bu.periode_du_nom(d.get("nom", "")) or (
+                    int(str(d.get("date", ""))[:4] or 0), int(str(d.get("date", ""))[5:7] or 0))
+
+            st.caption("Les bulletins (PDF) sont classés dans vos Archives privées, dans le dossier de chaque "
+                       "salarié (Entreprise › Salariés › Nom). Ils ne vont jamais dans le dossier partagé.")
+            with st.expander("Importer des bulletins de salaire", icon=":material/upload_file:",
+                             expanded=not buls):
+                fichiers_b = st.file_uploader("Bulletins (PDF) · vous pouvez en choisir plusieurs à la fois",
+                                              type=["pdf"], accept_multiple_files=True, key=f"bul_{ss['bul_n']}")
+                if fichiers_b:
+                    options_p = bu.periodes_recentes(36)
+                    lignes_b = []
+                    for f in fichiers_b:
+                        contenu_b = f.getvalue()
+                        h = hashlib.sha256(contenu_b).hexdigest()[:20]
+                        if h not in ss["bul_analyse"]:
+                            texte_b = bu.texte_pdf(contenu_b) + "\n" + f.name
+                            ss["bul_analyse"][h] = (bu.detecter_salarie(texte_b, noms_b),
+                                                    bu.detecter_periode(texte_b) or periode_onglet)
+                        sal_b, per_b = ss["bul_analyse"][h]
+                        if per_b and per_b not in options_p:
+                            options_p.append(per_b)
+                        lignes_b.append({"Fichier": f.name, "Salarié": sal_b,
+                                         "Mois": bu.libelle(per_b) if per_b else None, "_h": h})
+                    st.caption("Le salarié et le mois sont reconnus d'après le contenu du PDF : vérifiez-les "
+                               "et corrigez si besoin (touchez deux fois une case).")
+                    choix_b = st.data_editor(
+                        pd.DataFrame(lignes_b), hide_index=True, width="stretch", num_rows="fixed",
+                        key=f"bul_tab_{ss['bul_n']}_{len(lignes_b)}",
+                        column_order=["Fichier", "Salarié", "Mois"],
+                        column_config={
+                            "Fichier": st.column_config.TextColumn(disabled=True),
+                            "Salarié": st.column_config.SelectboxColumn(options=noms_b, required=True),
+                            "Mois": st.column_config.SelectboxColumn(options=[bu.libelle(p) for p in options_p],
+                                                                     required=True),
+                        })
+                    manque_b = int(choix_b["Salarié"].isna().sum() + choix_b["Mois"].isna().sum())
+                    if manque_b:
+                        st.warning("Choisissez le salarié et le mois de chaque bulletin (cases vides).")
+                    if st.button(f"Classer {pluriel(len(fichiers_b), 'bulletin')}", type="primary",
+                                 icon=":material/cloud_upload:", width="stretch", disabled=bool(manque_b)):
+                        par_libelle = {bu.libelle(p): p for p in options_p}
+                        barre_b = st.progress(0.0, text="Classement…")
+                        ok_b, deja_b, err_b = 0, [], []
+                        for i, (f, (_, ligne)) in enumerate(zip(fichiers_b, choix_b.iterrows())):
+                            annee_b, mois_b = par_libelle[ligne["Mois"]]
+                            try:
+                                drive.deposer_bulletin(C.DRIVE_URL, C.DRIVE_JETON, ent_a, ligne["Salarié"],
+                                                       annee_b, mois_b, f.getvalue())
+                                ok_b += 1
+                            except drive.DoublonDrive:
+                                deja_b.append(f.name)
+                            except drive.ErreurDrive as err:
+                                err_b.append(f"{f.name} : {err}")
+                            barre_b.progress((i + 1) / len(fichiers_b), text=f"{i + 1} / {len(fichiers_b)}")
+                        ss.pop("archives_docs", None)
+                        ss["bul_n"] += 1
+                        msg_b = f"{pluriel(ok_b, 'bulletin')} classé{'s' if ok_b > 1 else ''} dans les Archives."
+                        if deja_b:
+                            msg_b += f" Déjà classé{'s' if len(deja_b) > 1 else ''} : {', '.join(deja_b)}."
+                        if err_b:
+                            ss["bul_erreurs"] = err_b
+                        ss["doc_salarie_ok"] = msg_b
+                        st.rerun()
+            for e_b in ss.pop("bul_erreurs", []):
+                st.error(e_b)
+
+            section("Bulletins classés")
+            periodes_b = sorted({d["periode"] for d in buls}, reverse=True)
+            options_f = ["tous"] + periodes_b
+            defaut_f = periode_onglet if periode_onglet in periodes_b else "tous"
+            g1, g2 = st.columns([2, 3], vertical_alignment="bottom")
+            filtre_p = g1.selectbox("Mois de paie", options_f, index=options_f.index(defaut_f),
+                                    format_func=lambda p: "Tous les mois" if p == "tous" else bu.libelle(p),
+                                    key=f"bul_mois_{ent_a}_{onglet}")
+            cherche_b = g2.text_input("Rechercher un salarié", placeholder="Nom…", key="bul_cherche")
+            vus_liste = [d for d in buls if (filtre_p == "tous" or d["periode"] == filtre_p)
+                         and (not cherche_b or cherche_b.casefold() in str(d.get("salarie", "")).casefold())]
+            m1, m2 = st.columns(2)
+            m1.metric("Bulletins", len(vus_liste))
+            if filtre_p != "tous" and filtre_p == periode_onglet and du_mois_b:
+                ont = {sheets.norm(d.get("salarie", "")) for d in buls if d["periode"] == filtre_p}
+                sans = [x for x in dict.fromkeys(du_mois_b) if x and sheets.norm(x) not in ont]
+                m2.metric(f"Salariés de {onglet} sans bulletin", len(sans))
+                if sans:
+                    st.markdown(" ".join(f'<span class="pastille manque">{html.escape(x)}</span>' for x in sans),
+                                unsafe_allow_html=True)
+
+            if vus_liste:
+                cle_zip = f"{ent_a}|{filtre_p}|{cherche_b}|" + ",".join(sorted(d["id"] for d in vus_liste))
+                pret = ss.get("bul_zip")
+                if pret and pret[0] == cle_zip:
+                    st.download_button(f"Enregistrer le ZIP ({pluriel(len(vus_liste), 'bulletin')})", pret[1],
+                                       file_name=pret[2], mime="application/zip", type="primary",
+                                       icon=":material/download:", width="stretch")
+                elif st.button(f"Exporter {pluriel(len(vus_liste), 'bulletin')} (ZIP)", icon=":material/folder_zip:",
+                               width="stretch", disabled=len(vus_liste) > 120,
+                               help="Télécharge les bulletins affichés dans un seul fichier ZIP (120 au maximum)."):
+                    with st.spinner("Préparation du ZIP…"):
+                        def lire_b(d):
+                            nom_l, _, contenu_l = drive.lire(C.DRIVE_URL, C.DRIVE_JETON, d["id"])
+                            return (nom_l or d["nom"], contenu_l)
+                        try:
+                            with ThreadPoolExecutor(4) as pool:
+                                contenus = list(pool.map(lire_b, vus_liste))
+                        except drive.ErreurDrive as err:
+                            st.error(str(err))
+                        else:
+                            suffixe = "tous" if filtre_p == "tous" else f"{filtre_p[1]:02d}-{filtre_p[0]}"
+                            ss["bul_zip"] = (cle_zip, bu.zip_de(contenus),
+                                             f"Bulletins {drive.propre(ent_a, 40)} {suffixe}.zip")
+                            st.rerun()
+            else:
+                st.caption("Aucun bulletin classé" + ("" if filtre_p == "tous" else f" pour {bu.libelle(filtre_p)}")
+                           + ".")
+            for per in sorted({d["periode"] for d in vus_liste}, reverse=True):
+                section(bu.libelle(per) if per[0] else "Sans date")
+                for d in sorted([x for x in vus_liste if x["periode"] == per],
+                                key=lambda x: str(x.get("salarie", "")).casefold()):
+                    carte_document(d, f"b{d['id']}", str(d.get("salarie", "")) or bu.TYPE)
 
         else:
             # salariés du tableau de cette entreprise pour le mois choisi en haut (comme l'onglet Saisie)
