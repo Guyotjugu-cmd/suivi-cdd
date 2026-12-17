@@ -11,6 +11,7 @@ Reprend les effets « pro » des sites web modernes, sans toucher aux données :
 8. Halo lumineux qui suit le doigt ou le curseur sur les bandeaux sombres (spotlight)
 9. Légère inclinaison 3D des tuiles sous le curseur (tilt, seulement à la souris / au trackpad)
 10. Entrée en fondu des pages
+11. Chiffres des cartes qui défilent jusqu'à leur valeur
 
 Tout est coupé si l'appareil demande « Réduire les animations » (Réglages › Accessibilité).
 """
@@ -27,19 +28,13 @@ CSS = """
   .entete, .bandeau { animation: rotta-entree .45s cubic-bezier(.2,.7,.2,1) both; }
   .st-key-contexte { animation: rotta-entree .45s .06s cubic-bezier(.2,.7,.2,1) both; }
 
-  /* 2. Apparition au défilement : les cartes montent doucement quand elles arrivent à l'écran */
-  @keyframes rotta-apparait { from { opacity: 0; transform: translateY(26px) scale(.985); }
+  /* 2. Apparition des cartes : en cascade à l'ouverture d'une page, puis au fil du défilement
+     (le JavaScript plus bas pose data-rotta="attend" puis "entre") */
+  @keyframes rotta-apparait { from { opacity: 0; transform: translateY(38px) scale(.96); }
                               to { opacity: 1; transform: none; } }
-  .carte-info, [data-testid="stMetric"], .affiche, [class*="st-key-tuile_"], [class*="st-key-choix_"],
-  [class*="st-key-sal_"], [data-testid="stExpander"], [data-testid="stDataFrame"] {
-    animation: rotta-apparait .5s cubic-bezier(.2,.7,.2,1) both;
-  }
-  @supports (animation-timeline: view()) {
-    .carte-info, [data-testid="stMetric"], .affiche, [class*="st-key-tuile_"], [class*="st-key-choix_"],
-    [class*="st-key-sal_"], [data-testid="stExpander"], [data-testid="stDataFrame"] {
-      animation: rotta-apparait linear both; animation-timeline: view(); animation-range: entry 0% entry 35%;
-    }
-  }
+  [data-rotta="attend"] { opacity: 0; transform: translateY(38px) scale(.96); }
+  [data-rotta="entre"] { animation: rotta-apparait .65s cubic-bezier(.16,.8,.24,1.05) both;
+                         animation-delay: var(--rotta-delai, 0s); }
 
   /* 1. Retour visuel : tout ce qui se touche réagit */
   .stButton button, .stDownloadButton button, .stLinkButton a, [data-testid="stBaseButton-pills"],
@@ -50,12 +45,12 @@ CSS = """
   }
   .stButton button:active, .stDownloadButton button:active, .stLinkButton a:active,
   [data-testid^="stBaseButton-pills"]:active, [data-testid^="stBaseButton-segmented_control"]:active {
-    transform: scale(.95); filter: brightness(.97);
+    transform: scale(.93); filter: brightness(.95);
   }
   .carte-info, [data-testid="stMetric"], .affiche, [class*="st-key-tuile_"], [class*="st-key-choix_"] {
     transition: transform .25s cubic-bezier(.2,.7,.2,1), box-shadow .25s ease;
   }
-  .carte-info:active, [class*="st-key-tuile_"]:active, [class*="st-key-choix_"]:active { transform: scale(.985); }
+  .carte-info:active, [data-testid="stMetric"]:active, [class*="st-key-tuile_"]:active, [class*="st-key-choix_"]:active { transform: scale(.97); }
   @media (hover: hover) {
     .stButton button:hover, .stDownloadButton button:hover, .stLinkButton a:hover { transform: translateY(-2px);
       box-shadow: 0 8px 18px rgba(23, 42, 73, .14); }
@@ -101,13 +96,75 @@ CSS = """
 </style>
 """
 
-JS = """
+JS = r"""
 <script>
 (function () {
   if (window.__rottaAnim) return;           // une seule installation par onglet du navigateur
   window.__rottaAnim = true;
   const calme = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const zone = () => document.querySelector('[data-testid="stMain"]') || document.scrollingElement;
+
+  // Safari sur iPad n'applique l'effet d'appui (:active) que si la page écoute le toucher
+  document.addEventListener('touchstart', () => {}, { passive: true });
+
+  // 2. Apparition des cartes en cascade, puis au défilement + 11. chiffres qui défilent jusqu'à leur valeur
+  const CARTES = '.carte-info, [data-testid="stMetric"], .affiche, [class*="st-key-tuile_"], ' +
+    '[class*="st-key-choix_"], [class*="st-key-sal_"], [data-testid="stExpander"], [data-testid="stDataFrame"], ' +
+    '[data-testid="stPlotlyChart"], [data-testid="stVegaLiteChart"], [data-testid="stArrowVegaLiteChart"]';
+  const vues = new WeakSet();
+  let cascade = 0, minuteur = null;
+  const entrer = (el, delai) => {
+    el.style.setProperty('--rotta-delai', delai + 's');
+    el.dataset.rotta = 'entre';
+    el.addEventListener('animationend', () => { delete el.dataset.rotta; el.style.removeProperty('--rotta-delai'); },
+                        { once: true });
+    const v = el.querySelector && el.querySelector('[data-testid="stMetricValue"]');
+    if (v) setTimeout(() => compter(v), delai * 1000 + 120);
+  };
+  const io = 'IntersectionObserver' in window ? new IntersectionObserver(entrees => {
+    entrees.forEach(e => { if (e.isIntersecting) { io.unobserve(e.target); entrer(e.target, 0); } });
+  }, { rootMargin: '0px 0px -8% 0px' }) : null;
+  function preparer(el) {
+    if (vues.has(el) || el.closest('.st-key-nav')) return;
+    vues.add(el);
+    const r = el.getBoundingClientRect();
+    if (r.top < innerHeight && r.bottom > 0) {                // à l'écran : en cascade
+      el.dataset.rotta = 'attend';
+      const d = Math.min(cascade++ * 0.06, 0.6);
+      requestAnimationFrame(() => entrer(el, d));
+      clearTimeout(minuteur); minuteur = setTimeout(() => { cascade = 0; }, 400);
+    } else if (io) {                                          // plus bas : quand on y arrive
+      el.dataset.rotta = 'attend'; io.observe(el);
+      setTimeout(() => { if (el.dataset.rotta === 'attend' && !el.isConnected) io.unobserve(el); }, 30000);
+    }
+  }
+  function compter(v) {                                       // 0 → valeur, puis le texte exact d'origine
+    // on modifie le nœud texte existant (sans le remplacer) pour que la page puisse encore le mettre à jour
+    const w = document.createTreeWalker(v, NodeFilter.SHOW_TEXT);
+    let noeud = null;
+    while (w.nextNode()) { if (/\d/.test(w.currentNode.nodeValue)) { noeud = w.currentNode; break; } }
+    if (!noeud) return;
+    const fin = noeud.nodeValue, m = fin.match(/-?\d[\d\s\u202f\u00a0]*(?:,(\d+))?/);
+    if (!m) return;
+    const cible = parseFloat(m[0].replace(/[\s\u202f\u00a0]/g, '').replace(',', '.'));
+    if (!isFinite(cible) || cible === 0) return;
+    const dec = m[1] ? m[1].length : 0, t0 = performance.now(), duree = 900;
+    let ecrit = null;
+    const fmt = n => n.toLocaleString('fr-FR', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+    (function pas(t) {
+      if (ecrit !== null && noeud.nodeValue !== ecrit) return;  // la page a changé la valeur : on s'arrête
+      const k = Math.min(1, (t - t0) / duree), e = 1 - Math.pow(1 - k, 3);
+      ecrit = k < 1 ? fin.replace(m[0], fmt(cible * e)) : fin;
+      noeud.nodeValue = ecrit;
+      if (k < 1) requestAnimationFrame(pas);
+    })(t0);
+  }
+  if (!calme) {
+    const balayer = () => document.querySelectorAll(CARTES).forEach(preparer);
+    new MutationObserver(() => requestAnimationFrame(balayer))
+      .observe(document.body, { childList: true, subtree: true });
+    balayer();
+  }
 
   // 4. Bouton « remonter en haut »
   const haut = document.createElement('button');
@@ -123,7 +180,7 @@ JS = """
     requestAnimationFrame(() => {
       attente = false;
       const y = zone().scrollTop || 0;
-      haut.classList.toggle('visible', y > 300);
+      haut.classList.toggle('visible', y > 200);
       document.querySelectorAll('.st-key-contexte').forEach(b => b.classList.toggle('colle', y > 120));
     });
   }
