@@ -12,6 +12,7 @@ Reprend les effets « pro » des sites web modernes, sans toucher aux données :
 9. Légère inclinaison 3D des tuiles sous le curseur (tilt, seulement à la souris / au trackpad)
 10. Entrée en fondu des pages
 11. Chiffres des cartes qui défilent jusqu'à leur valeur
+12. Boutons aimantés : attirés par le curseur (souris ou trackpad), ils reviennent en place quand on s'éloigne
 
 Tout est coupé si l'appareil demande « Réduire les animations » (Réglages › Accessibilité).
 """
@@ -40,8 +41,8 @@ CSS = """
   .stButton button, .stDownloadButton button, .stLinkButton a, [data-testid="stBaseButton-pills"],
   [data-testid="stBaseButton-segmented_control"], [data-testid="stBaseButton-pillsActive"],
   [data-testid="stBaseButton-segmented_controlActive"] {
-    transition: transform .18s cubic-bezier(.3,.7,.4,1.4), box-shadow .2s ease, background-color .2s ease,
-                filter .2s ease;
+    transition: transform .18s cubic-bezier(.3,.7,.4,1.4), translate .45s cubic-bezier(.2,.9,.3,1.25),
+                box-shadow .2s ease, background-color .2s ease, filter .2s ease;
   }
   .stButton button:active, .stDownloadButton button:active, .stLinkButton a:active,
   [data-testid^="stBaseButton-pills"]:active, [data-testid^="stBaseButton-segmented_control"]:active {
@@ -92,6 +93,7 @@ CSS = """
   pointer-events: none; transition: opacity .25s ease, transform .3s cubic-bezier(.3,.7,.4,1.4); }
 #rotta-haut.visible { opacity: 1; transform: none; pointer-events: auto; }
 #rotta-haut:active { transform: scale(.9); }
+#rotta-haut { transition: opacity .25s ease, transform .3s cubic-bezier(.3,.7,.4,1.4), translate .45s cubic-bezier(.2,.9,.3,1.25); }
 .st-key-rotta_anim { display: none !important; }
 </style>
 """
@@ -208,7 +210,7 @@ JS = r"""
 
   // 9. Inclinaison 3D des tuiles, seulement avec une souris ou un trackpad (pas au doigt)
   const TUILES = '[class*="st-key-tuile_"], [class*="st-key-choix_"], .affiche';
-  if (!calme && window.matchMedia('(hover: hover)').matches) {
+  if (!calme && window.matchMedia('(any-hover: hover)').matches) {
     document.addEventListener('pointermove', e => {
       if (e.pointerType !== 'mouse') return;
       const t = e.target.closest && e.target.closest(TUILES);
@@ -218,6 +220,48 @@ JS = r"""
       const dx = (e.clientX - r.left) / r.width - .5, dy = (e.clientY - r.top) / r.height - .5;
       t.classList.add('rotta-incline');
       t.style.transform = `perspective(900px) rotateX(${(-dy * 5).toFixed(2)}deg) rotateY(${(dx * 6).toFixed(2)}deg) translateY(-3px)`;
+    }, { passive: true });
+  }
+
+  // 12. Boutons aimantés : à l'approche du curseur, le bouton glisse vers lui, puis revient en place
+  //     (propriété « translate », indépendante des autres effets ; souris / trackpad seulement)
+  const AIMANTS = '.stButton button, .stDownloadButton button, .stLinkButton a, #rotta-haut, ' +
+    '[data-testid^="stBaseButton-pills"], [data-testid^="stBaseButton-segmented_control"]';
+  if (!calme && window.matchMedia('(any-hover: hover)').matches) {
+    const attires = new Set();
+    let pos = null, prevu = false;
+    const relacher = b => { b.style.translate = ''; attires.delete(b); };
+    function aimanter() {
+      prevu = false;
+      if (!pos) { attires.forEach(relacher); return; }
+      const proches = new Set();
+      document.querySelectorAll(AIMANTS).forEach(b => {
+        if (b.disabled) return;
+        const r = b.getBoundingClientRect();
+        if (!r.width || r.bottom < 0 || r.top > innerHeight) return;
+        const marge = 46;                                  // zone d'attraction autour du bouton
+        const hors = Math.hypot(Math.max(r.left - pos.x, 0, pos.x - r.right), Math.max(r.top - pos.y, 0, pos.y - r.bottom));
+        if (hors > marge) return;
+        const force = 1 - hors / marge * .6;
+        const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+        const kx = Math.min(.32, 70 / r.width), ky = Math.min(.38, 30 / r.height);
+        const lim = b.closest('.st-key-nav') ? 7 : 14;
+        const tx = Math.max(-lim, Math.min(lim, (pos.x - cx) * kx * force));
+        const ty = Math.max(-lim * .7, Math.min(lim * .7, (pos.y - cy) * ky * force));
+        b.style.translate = `${tx.toFixed(1)}px ${ty.toFixed(1)}px`;
+        proches.add(b); attires.add(b);
+      });
+      attires.forEach(b => { if (!proches.has(b)) relacher(b); });
+    }
+    const planifier = () => { if (!prevu) { prevu = true; requestAnimationFrame(aimanter); } };
+    document.addEventListener('pointermove', e => {
+      if (e.pointerType !== 'mouse') return;
+      pos = { x: e.clientX, y: e.clientY }; planifier();
+    }, { passive: true });
+    document.addEventListener('pointerleave', () => { pos = null; planifier(); }, { passive: true });
+    document.addEventListener('scroll', () => { if (pos) planifier(); }, { capture: true, passive: true });
+    document.addEventListener('pointerdown', e => {         // au clic : le bouton revient au centre
+      const b = e.target.closest && e.target.closest(AIMANTS); if (b) relacher(b);
     }, { passive: true });
   }
 })();

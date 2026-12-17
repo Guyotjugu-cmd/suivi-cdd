@@ -423,6 +423,69 @@ def aller(nouvelle_page: str, **choix) -> None:
     ss.update(page=nouvelle_page, **choix)
 
 
+# --------------------------------------------------------------------------- lectures du Drive en mémoire
+# Le script Google met plusieurs secondes à répondre : on garde ses réponses 15 minutes (pour toutes les
+# sessions) et on les prépare en arrière-plan dès l'ouverture. Toute modification vide cette mémoire.
+LECTURES_DRIVE = {"ents": drive.entreprises_archivees, "config": drive.config, "docs": drive.archives,
+                  "etat": drive.etat_sauvegarde}
+DUREE_MEMOIRE_DRIVE = 15 * 60
+
+
+@st.cache_resource
+def _memoire_drive() -> dict:
+    return {"donnees": {}, "en_cours": {}, "verrou": threading.Lock(), "generation": 0,
+            "pool": ThreadPoolExecutor(4, thread_name_prefix="drive")}
+
+
+def _lire_drive(action: str, ent: str, generation: int):
+    m = _memoire_drive()
+    args = (ent,) if action in ("docs", "etat") else ()
+    try:
+        val = LECTURES_DRIVE[action](C.DRIVE_URL, C.DRIVE_JETON, *args)
+        with m["verrou"]:
+            if m["generation"] == generation:  # rien n'a été modifié pendant la lecture
+                m["donnees"][(action, ent)] = (time.time(), val)
+        return val
+    finally:
+        with m["verrou"]:
+            m["en_cours"].pop((action, ent, generation), None)
+
+
+def _tache_drive(action: str, ent: str = ""):
+    """Réponse en mémoire si elle est récente, sinon la lecture en cours (ou une nouvelle)."""
+    m = _memoire_drive()
+    with m["verrou"]:
+        v = m["donnees"].get((action, ent))
+        if v and time.time() - v[0] < DUREE_MEMOIRE_DRIVE:
+            return v[1], None
+        cle_t = (action, ent, m["generation"])
+        fut = m["en_cours"].get(cle_t)
+        if fut is None:
+            fut = m["pool"].submit(_lire_drive, action, ent, m["generation"])
+            m["en_cours"][cle_t] = fut
+    return None, fut
+
+
+def lu(action: str, ent: str = ""):
+    """Lecture du Drive (« ents », « config », « docs », « etat ») en passant par la mémoire."""
+    val, fut = _tache_drive(action, ent)
+    return val if fut is None else fut.result()
+
+
+def precharger_drive(ent: str) -> None:
+    """Lance en arrière-plan les lectures de l'onglet Archives, sans attendre."""
+    for action, e in (("ents", ""), ("config", ""), ("docs", ent), ("etat", ent)):
+        _tache_drive(action, e)
+
+
+def oublier_drive() -> None:
+    """Après une modification sur le Drive : les prochaines lectures repartent du Drive."""
+    m = _memoire_drive()
+    with m["verrou"]:
+        m["donnees"].clear()
+        m["generation"] += 1
+
+
 PAGES = [
     ("accueil", "Accueil", ":material/home:"),
     ("entreprise", "Entreprise", ":material/domain:"),
@@ -434,6 +497,8 @@ PAGES = [
     ("cotis", "Cotisations", ":material/calculate:"),
     ("ia", "Assistant", ":material/smart_toy:"),
 ]
+if C.DRIVE_URL and C.DRIVE_JETON:
+    precharger_drive(ss.get(f"archive_ent_{nom}") or nom)  # l'onglet Archives s'ouvrira sans attendre
 with st.container(key="nav"):
     for col, (p, libelle, icone) in zip(st.columns(len(PAGES), gap=None), PAGES):
         col.button(libelle, icon=icone, key=f"nav_{p}", on_click=aller, args=(p,), width="stretch",
@@ -686,6 +751,7 @@ def fenetre_suppression(doc: dict) -> None:
             nom_sup = drive.supprimer(C.DRIVE_URL, C.DRIVE_JETON, doc.get("id", ""))
             ss["suppression_ok"] = nom_sup or doc.get("nom", "")
             ss.pop("derniers_docs", None)
+            oublier_drive()
             ss.pop("archives_docs", None)
             ss["relire_docs"] = True
             st.rerun()
@@ -715,6 +781,7 @@ def envoyer_doc_salarie(ent: str, salarie: str, type_doc: str, jour: date, fichi
         mime = drive.verifier(fichier.name, contenu)
         rep = drive.deposer_salarie(C.DRIVE_URL, C.DRIVE_JETON, ent, salarie, type_doc, jour, mime, contenu)
         ss.pop("archives_docs", None)
+        oublier_drive()
         ss.pop("archives_entreprises", None)
         return True, f"{type_doc} de {salarie} classée dans les Archives : {rep.get('nom', '')}"
     except drive.DoublonDrive as err:
@@ -754,6 +821,7 @@ def fenetre_reprise(ent: str) -> None:
             if restants <= 0 or lot.get("copies", 0) + lot.get("ignores", 0) == 0:
                 break
         ss.pop("archives_docs", None)
+        oublier_drive()
         ss.pop("archives_entreprises", None)
         ss.pop("etat_sauvegarde", None)
         ss["doc_salarie_ok"] = (f"Historique de {ent} archivé : {copies} document(s) copié(s)"
@@ -803,7 +871,7 @@ if page == "docs":
                    "est classée dans vos Archives (votre Drive, non partagé). L'application n'en garde aucune copie.")
         if "drive_config" not in ss:
             try:
-                ss["drive_config"] = drive.config(C.DRIVE_URL, C.DRIVE_JETON)
+                ss["drive_config"] = lu("config")
             except drive.ErreurDrive as err:
                 st.error(str(err))
                 ss["drive_config"] = {}
@@ -828,6 +896,7 @@ if page == "docs":
                 if haut[1].button(f"Utiliser ce dossier", icon=":material/check:", type="primary", width="stretch"):
                     try:
                         ss["drive_config"] = drive.choisir(C.DRIVE_URL, C.DRIVE_JETON, entreprise, pile[-1]["id"])
+                        oublier_drive()
                     except drive.ErreurDrive as err:
                         st.error(str(err))
                         return
@@ -850,6 +919,7 @@ if page == "docs":
                 if st.button("Revenir au dossier par défaut (ROTTA – Comptabilité)", type="tertiary",
                              icon=":material/restart_alt:"):
                     ss["drive_config"] = drive.choisir(C.DRIVE_URL, C.DRIVE_JETON, entreprise, "")
+                    oublier_drive()
                     ss.pop("pile_dossiers", None)
                     st.rerun()
 
@@ -1003,6 +1073,7 @@ if page == "docs":
                         erreurs.append(str(err))
             ss["depot_resultat"] = (envoyes, erreurs)
             ss.pop("derniers_docs", None)  # la liste sera relue depuis le Drive
+            oublier_drive()
             if envoyes:
                 ss["depot_n"] += 1  # vide la zone de dépôt
                 ss.pop("scan_memo", None)  # efface les pages scannées de la mémoire
@@ -1048,22 +1119,24 @@ if page == "archives":
         ent_prevue = ss.get(f"archive_ent_{nom}") or nom
         a_lire = {}
         if "archives_entreprises" not in ss:
-            a_lire["ents"] = (drive.entreprises_archivees, ())
+            a_lire["ents"] = ("ents", "")
         if "drive_config" not in ss:
-            a_lire["config"] = (drive.config, ())
+            a_lire["config"] = ("config", "")
         if ent_prevue not in ss.get("archives_docs", {}):
-            a_lire["docs"] = (drive.archives, (ent_prevue,))
+            a_lire["docs"] = ("docs", ent_prevue)
         if ent_prevue not in ss.get("etat_sauvegarde", {}):
-            a_lire["etat"] = (drive.etat_sauvegarde, (ent_prevue,))
-        if len(a_lire) > 1:
-            with st.spinner("Lecture des archives…"), ThreadPoolExecutor(len(a_lire)) as pool:
-                taches = {k: pool.submit(f, C.DRIVE_URL, C.DRIVE_JETON, *args) for k, (f, args) in a_lire.items()}
-                res = {}
-                for k, t in taches.items():
-                    try:
-                        res[k] = t.result()
-                    except Exception:  # noqa: BLE001 - on relira normalement plus bas
-                        pass
+            a_lire["etat"] = ("etat", ent_prevue)
+        if a_lire:
+            taches = {k: _tache_drive(*a) for k, a in a_lire.items()}  # en parallèle, ou déjà en mémoire
+            res = {k: v for k, (v, f) in taches.items() if f is None}
+            if len(res) < len(taches):
+                with st.spinner("Lecture des archives…"):
+                    for k, (v, f) in taches.items():
+                        if f is not None:
+                            try:
+                                res[k] = f.result()
+                            except Exception:  # noqa: BLE001 - on relira normalement plus bas
+                                pass
             if "ents" in res:
                 ss["archives_entreprises"] = res["ents"]
             if "config" in res:
@@ -1074,7 +1147,7 @@ if page == "archives":
                 ss.setdefault("etat_sauvegarde", {})[ent_prevue] = res["etat"]
         if "archives_entreprises" not in ss:
             try:
-                ss["archives_entreprises"] = drive.entreprises_archivees(C.DRIVE_URL, C.DRIVE_JETON)
+                ss["archives_entreprises"] = lu("ents")
             except drive.ErreurDrive as err:
                 st.error(str(err))
                 ss["archives_entreprises"] = []
@@ -1088,13 +1161,14 @@ if page == "archives":
         if a2.button("Actualiser", icon=":material/refresh:", width="stretch"):
             ss.pop("etat_sauvegarde", None)
             ss.pop("archives_docs", None)
+            oublier_drive()
             ss.pop("archives_entreprises", None)
             st.rerun()
         cache = ss.setdefault("archives_docs", {})
         if ent_a not in cache:
             try:
                 with st.spinner("Lecture des archives…"):
-                    cache[ent_a] = drive.archives(C.DRIVE_URL, C.DRIVE_JETON, ent_a)
+                    cache[ent_a] = lu("docs", ent_a)
             except drive.ErreurDrive as err:
                 st.error(str(err))
                 cache[ent_a] = {"fichiers": [], "salaries": []}
@@ -1111,7 +1185,7 @@ if page == "archives":
         if axe == "factures":
             if "drive_config" not in ss:
                 try:
-                    ss["drive_config"] = drive.config(C.DRIVE_URL, C.DRIVE_JETON)
+                    ss["drive_config"] = lu("config")
                 except drive.ErreurDrive:
                     ss["drive_config"] = {}
             if ss["drive_config"].get(ent_a.strip().upper()):
@@ -1119,7 +1193,7 @@ if page == "archives":
                 if ent_a not in etats:
                     try:
                         with st.spinner("Vérification de la sauvegarde…"):
-                            etats[ent_a] = drive.etat_sauvegarde(C.DRIVE_URL, C.DRIVE_JETON, ent_a)
+                            etats[ent_a] = lu("etat", ent_a)
                     except drive.ErreurDrive as err:
                         etats[ent_a] = {"erreur": str(err)}
                 et = etats[ent_a]
@@ -1269,6 +1343,7 @@ if page == "archives":
                                 err_b.append(f"{f.name} : {err}")
                             barre_b.progress((i + 1) / len(fichiers_b), text=f"{i + 1} / {len(fichiers_b)}")
                         ss.pop("archives_docs", None)
+                        oublier_drive()
                         ss["bul_n"] += 1
                         msg_b = f"{pluriel(ok_b, 'bulletin')} classé{'s' if ok_b > 1 else ''} dans les Archives."
                         if deja_b:
