@@ -143,6 +143,67 @@ st.markdown(
     [data-baseweb="tab"] p { font-weight: 600; }
     [data-testid="stExpander"] details { background: #FFFFFF; border-radius: 14px; }
     [data-testid="stDataFrame"] { border-radius: 12px; overflow: hidden; }
+    .st-key-nav [data-testid="stColumn"]:has(.st-key-nav_plus) { display: none !important; }
+
+    /* ---------------------------------------------------------------- téléphone */
+    @media (max-width: 640px) {
+        [data-testid="stMainBlockContainer"] { padding: 0.6rem 0.85rem 7.5rem !important; }
+        /* barre du bas : 5 onglets + « Plus », icônes et libellés lisibles */
+        .st-key-nav { width: calc(100vw - 16px); bottom: calc(8px + env(safe-area-inset-bottom)); border-radius: 22px;
+            padding: 5px 5px; }
+        .st-key-nav [data-testid="stColumn"]:has(.st-key-nav_entreprise),
+        .st-key-nav [data-testid="stColumn"]:has(.st-key-nav_mois),
+        .st-key-nav [data-testid="stColumn"]:has(.st-key-nav_cotis),
+        .st-key-nav [data-testid="stColumn"]:has(.st-key-nav_ia) { display: none !important; }
+        .st-key-nav [data-testid="stColumn"]:has(.st-key-nav_plus) { display: flex !important; }
+        .st-key-nav [data-testid="stHorizontalBlock"] { gap: 2px !important; }
+        .st-key-nav button { height: 56px; border-radius: 16px !important; }
+        .st-key-nav button { padding: 4px 0 !important; }
+        .st-key-nav button p { font-size: 0.62rem !important; letter-spacing: -0.01em; overflow: visible;
+            text-overflow: clip; }
+        .affiche .tag { white-space: nowrap; }
+        .st-key-nav button [data-testid="stIconMaterial"] { font-size: 1.45rem !important; }
+        .st-key-nav_plus button { height: 56px; border-radius: 16px !important; padding: 4px 2px !important;
+            border: none !important; background: transparent; color: #7A879C; }
+        .st-key-nav_plus button[kind="primary"], .st-key-nav_plus [data-testid="stPopoverButton"][kind="primary"] {
+            background: var(--nuit) !important; color: var(--or) !important; }
+        .st-key-nav_plus button > div { justify-content: center; }
+        .st-key-nav_plus button > div > div[aria-hidden="true"] { display: none !important; }
+        .st-key-nav_plus button span[data-has-shortcut] { display: flex !important; flex-direction: column !important;
+            align-items: center; gap: 1px !important; }
+        .st-key-nav_plus button span[data-has-shortcut] > span:first-child { margin: 0 !important; }
+        .st-key-nav_plus button p { font-size: 0.62rem !important; font-weight: 600; }
+        .st-key-nav_plus button [data-testid="stIconMaterial"] { font-size: 1.45rem !important; margin: 0 !important; }
+        /* en-têtes plus compacts */
+        .entete { gap: 0.6rem; margin-bottom: 0.7rem; }
+        .entete img { width: 40px; height: 40px; }
+        .entete .titre { font-size: 1.45rem; }
+        .entete .sur { font-size: 0.6rem; letter-spacing: 0.12em; }
+        .entete .date { display: none; }
+        .bandeau { padding: 0.9rem 1.1rem; border-radius: 18px; margin-bottom: 0.7rem; }
+        .bandeau .titre { font-size: 1.35rem; }
+        .bandeau::after { width: 120px; height: 120px; right: -36px; top: -36px; border-width: 14px; }
+        .section { font-size: 1rem; margin-top: 1.1rem; padding-top: 0.8rem; }
+        /* barre Entreprise / Mois : les deux choix côte à côte */
+        .st-key-contexte { padding: 0.45rem 0.7rem 0.6rem; border-radius: 14px; }
+        .st-key-contexte [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; gap: 0.5rem !important; }
+        .st-key-contexte [data-testid="stColumn"] { min-width: 0 !important; width: auto !important;
+            flex: 1 1 0 !important; }
+        .st-key-contexte label p { font-size: 0.72rem !important; }
+        /* cartes chiffres : deux par ligne, compactes */
+        [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [data-testid="stMetric"]) {
+            flex-wrap: wrap !important; gap: 0.55rem !important; }
+        [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [data-testid="stMetric"]) > [data-testid="stColumn"] {
+            min-width: calc(50% - 0.3rem) !important; width: calc(50% - 0.3rem) !important;
+            flex: 1 1 calc(50% - 0.3rem) !important; }
+        [data-testid="stMetric"] { padding: 0.6rem 0.75rem; border-radius: 12px; border-top-width: 3px !important; }
+        [data-testid="stMetricLabel"] p { font-size: 0.62rem; letter-spacing: 0.06em; }
+        [data-testid="stMetricValue"] { font-size: 1.2rem; }
+        .affiche { padding: 0.9rem 1rem; border-radius: 18px; }
+        .affiche .gros { font-size: 1.9rem; }
+        .affiche .moyen { font-size: 1.35rem; }
+        body #rotta-haut { right: 14px; bottom: 92px; width: 44px; height: 44px; line-height: 44px; }
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -499,10 +560,20 @@ PAGES = [
 ]
 if C.DRIVE_URL and C.DRIVE_JETON:
     precharger_drive(ss.get(f"archive_ent_{nom}") or nom)  # l'onglet Archives s'ouvrira sans attendre
+# Sur téléphone, la barre du bas garde 5 onglets ; les autres passent dans « Plus » (voir le CSS mobile).
+PAGES_PLUS = ["entreprise", "mois", "cotis", "ia"]
 with st.container(key="nav"):
-    for col, (p, libelle, icone) in zip(st.columns(len(PAGES), gap=None), PAGES):
+    colonnes_nav = st.columns(len(PAGES) + 1, gap=None)
+    for col, (p, libelle, icone) in zip(colonnes_nav, PAGES):
         col.button(libelle, icon=icone, key=f"nav_{p}", on_click=aller, args=(p,), width="stretch",
                    type="primary" if page == p else "tertiary")
+    with colonnes_nav[-1].container(key="nav_plus"):
+        with st.popover("Plus", icon=":material/more_horiz:", width="stretch", key=f"nav_plus_menu_{page}",
+                        type="primary" if page in PAGES_PLUS else "tertiary"):
+            for p, libelle, icone in PAGES:
+                if p in PAGES_PLUS:
+                    st.button(libelle, icon=icone, key=f"navplus_{p}", on_click=aller, args=(p,), width="stretch",
+                              type="primary" if page == p else "secondary")
 
 
 def _choisir(champ: str, cle_widget: str) -> None:
