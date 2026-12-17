@@ -18,6 +18,7 @@ import pandas as pd
 import streamlit as st
 
 import agent_ia
+import animations
 import drive
 import config
 import indicateurs as ind
@@ -146,6 +147,10 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+# Animations (voir animations.py) : coupées si l'iPad demande « Réduire les animations ».
+st.markdown(animations.CSS, unsafe_allow_html=True)
+with st.container(key="rotta_anim"):
+    st.html(animations.JS, unsafe_allow_javascript=True)
 
 # --------------------------------------------------------------------------- mot de passe
 @st.cache_resource
