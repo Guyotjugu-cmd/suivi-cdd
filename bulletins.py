@@ -116,6 +116,13 @@ def periode_du_nom(nom_fichier: str) -> tuple[int, int] | None:
     return (int(p.group(2)), int(p.group(1))) if p and 1 <= int(p.group(1)) <= 12 else None
 
 
+def periode_de_description(description: str) -> tuple[int, int] | None:
+    """Mois noté dans la description d'un bulletin archivé (« … · 2026-11 ») : garde le bon mois
+    même si le fichier a été renommé."""
+    p = re.search(r"·\s*(20\d\d)-(\d{2})\s*(?:\n|$)", description or "")
+    return (int(p.group(1)), int(p.group(2))) if p and 1 <= int(p.group(2)) <= 12 else None
+
+
 def zip_de(fichiers: list[tuple[str, bytes]]) -> bytes:
     """Un ZIP des bulletins ; deux fichiers du même nom ne s'écrasent pas."""
     b = io.BytesIO()

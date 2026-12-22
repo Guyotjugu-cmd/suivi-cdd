@@ -147,6 +147,13 @@ st.markdown(
 
     /* ---------------------------------------------------------------- téléphone */
     @media (max-width: 640px) {
+        /* Cartes de document : la carte en entier, puis ses boutons côte à côte sur une ligne */
+        [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-voir_"]) {
+            flex-wrap: wrap !important; gap: .4rem !important; }
+        [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-voir_"]) > [data-testid="stColumn"] {
+            flex: 1 1 0 !important; min-width: 0 !important; width: auto !important; }
+        [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-voir_"]) > [data-testid="stColumn"]:first-child {
+            flex: 1 1 100% !important; }
         [data-testid="stMainBlockContainer"] { padding: 0.6rem 0.85rem 7.5rem !important; }
         /* barre du bas : 5 onglets + « Plus », icônes et libellés lisibles */
         .st-key-nav { width: calc(100vw - 16px); bottom: calc(8px + env(safe-area-inset-bottom)); border-radius: 22px;
@@ -832,8 +839,40 @@ def fenetre_suppression(doc: dict) -> None:
             st.error(str(err))
 
 
+@st.dialog("Renommer le document")
+def fenetre_renommer(doc: dict) -> None:
+    ancien = doc.get("nom", "")
+    base, point, ext = ancien.rpartition(".")
+    if not point or not (1 <= len(ext) <= 5) or not ext.isalnum():
+        base, ext = ancien, ""
+    st.caption(f"Nom actuel : {ancien}")
+    nouveau = st.text_input("Nouveau nom", value=base, max_chars=150,
+                            help="L'extension" + (f" (.{ext})" if ext else "") + " est gardée automatiquement. "
+                                 "Seule la copie de vos archives est renommée : le dossier partagé n'est pas touché.")
+    if ext:
+        st.caption(f"Le document s'appellera : **{html.escape((nouveau or '').strip())}.{ext}**")
+    c1, c2 = st.columns(2)
+    if c1.button("Annuler", width="stretch", key="ren_annuler"):
+        st.rerun()
+    if c2.button("Renommer", type="primary", icon=":material/edit:", width="stretch", key="ren_ok",
+                 disabled=not (nouveau or "").strip() or (nouveau or "").strip() == base):
+        try:
+            with st.spinner("Renommage sur le Drive…"):
+                nom_n = drive.renommer(C.DRIVE_URL, C.DRIVE_JETON, doc.get("id", ""), nouveau)
+            oublier_drive()
+            ss["renommage_ok"] = (ancien, nom_n)
+            st.rerun()
+        except drive.ErreurDrive as err:
+            st.error(str(err))
+
+
 def carte_document(d: dict, cle_: str, detail: str) -> None:
-    l1, l2, l3 = st.columns([11, 1.3, 1.3], vertical_alignment="center")
+    if d.get("archive") and d.get("id"):  # documents des archives : renommables
+        l1, l4, l2, l3 = st.columns([11, 1.3, 1.3, 1.3], vertical_alignment="center")
+        if l4.button("", icon=":material/edit:", key=f"ren_{cle_}", help="Renommer ce document", width="stretch"):
+            fenetre_renommer(d)
+    else:
+        l1, l2, l3 = st.columns([11, 1.3, 1.3], vertical_alignment="center")
     l1.markdown(
         f'<div class="carte-info info"><span class="tag-carte">{html.escape(detail)}</span>'
         f'<p><a href="{html.escape(d.get("url", ""), quote=True)}" target="_blank" rel="noopener">'
@@ -1184,6 +1223,8 @@ if page == "archives":
     else:
         st.caption("Vos archives, dans « ROTTA – Archives » sur votre Drive (non partagé), classées par entreprise : "
                    "les factures et tickets, les documents des salariés (DPAE, contrats) et les bulletins de salaire.")
+        if ren := ss.pop("renommage_ok", None):
+            st.success(f"« {ren[0]} » renommé en « {ren[1]} ».", icon=":material/edit:")
         if nom_sup := ss.pop("suppression_ok", None):
             st.success(f"« {nom_sup} » a été mis à la corbeille du Drive.", icon=":material/delete:")
         if msg := ss.pop("doc_salarie_ok", None):
@@ -1361,8 +1402,9 @@ if page == "archives":
             periode_onglet = bu.mois_de_onglet(onglet)
             buls = [d for d in tous_docs if d.get("axe") == "salaries" and d["genre"] == bu.TYPE]
             for d in buls:
-                d["periode"] = bu.periode_du_nom(d.get("nom", "")) or (
-                    int(str(d.get("date", ""))[:4] or 0), int(str(d.get("date", ""))[5:7] or 0))
+                d["periode"] = bu.periode_du_nom(d.get("nom", "")) or bu.periode_de_description(
+                    d.get("description", "")) or (int(str(d.get("date", ""))[:4] or 0),
+                                                   int(str(d.get("date", ""))[5:7] or 0))
 
             st.caption("Les bulletins (PDF) sont classés dans vos Archives privées, dans le dossier de chaque "
                        "salarié (Entreprise › Salariés › Nom). Ils ne vont jamais dans le dossier partagé.")

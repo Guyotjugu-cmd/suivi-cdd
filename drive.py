@@ -203,6 +203,22 @@ def deposer(url: str, jeton: str, dossiers: list[str], nom: str, mime: str, cont
                                "archive": chemin_archive(jour, entreprise) if jour and entreprise else []}, 120)
 
 
+def renommer(url: str, jeton: str, id_fichier: str, nouveau_nom: str) -> str:
+    """Renomme un document des archives (l'extension est gardée par le script). Renvoie le nouveau nom."""
+    nom = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", str(nouveau_nom or ""))
+    nom = re.sub(r"\s+", " ", nom).strip(" .")[:150]
+    if not nom:
+        raise ErreurDrive("Le nouveau nom est vide.")
+    try:
+        rep = _appel(url, jeton, {"action": "renommer", "id": _id_valide(id_fichier), "nom": nom})
+    except ErreurDrive as err:
+        if "action inconnue" in str(err):
+            raise ErreurDrive("Le script Google doit être mis à jour pour pouvoir renommer (nouvelle version "
+                              "de Code.gs à coller dans Apps Script, puis « Nouvelle version »).") from err
+        raise
+    return rep.get("nom", nom)
+
+
 def supprimer(url: str, jeton: str, id_fichier: str) -> str:
     """Met le fichier à la corbeille du Drive (récupérable 30 jours). Renvoie son nom."""
     return _appel(url, jeton, {"action": "supprimer", "id": _id_valide(id_fichier)}).get("nom", "")
