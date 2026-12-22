@@ -492,8 +492,11 @@ def aller(nouvelle_page: str, **choix) -> None:
 
 
 # --------------------------------------------------------------------------- lectures du Drive en mémoire
-# Le script Google met plusieurs secondes à répondre : on garde ses réponses 15 minutes (pour toutes les
-# sessions) et on les prépare en arrière-plan dès l'ouverture. Toute modification vide cette mémoire.
+# Le script Google met plusieurs secondes à répondre. Pour que l'application reste instantanée :
+#  - ses réponses sont gardées en mémoire (pour toutes les sessions) et préparées dès l'ouverture ;
+#  - ce qui est en mémoire s'affiche tout de suite, même un peu ancien, et se relit en arrière-plan ;
+#  - les envois, renommages et suppressions partent en arrière-plan : la liste est mise à jour
+#    immédiatement dans l'application, le Drive suit quelques secondes après.
 LECTURES_DRIVE = {"ents": drive.entreprises_archivees, "config": drive.config, "docs": drive.archives,
                   "etat": drive.etat_sauvegarde}
 DUREE_MEMOIRE_DRIVE = 15 * 60
@@ -502,7 +505,15 @@ DUREE_MEMOIRE_DRIVE = 15 * 60
 @st.cache_resource
 def _memoire_drive() -> dict:
     return {"donnees": {}, "en_cours": {}, "verrou": threading.Lock(), "generation": 0,
-            "pool": ThreadPoolExecutor(4, thread_name_prefix="drive")}
+            "pool": ThreadPoolExecutor(4, thread_name_prefix="drive"),
+            "envois": ThreadPoolExecutor(3, thread_name_prefix="envoi"),
+            "provisoires": {},  # tâche -> (entreprise, document affiché en attendant le Drive)
+            "surcharges": {},  # id -> nouveau nom (renommage en cours) ou None (suppression en cours)
+            "taches": {}}  # tâche -> {libelle, etat, message, fin}
+
+
+def _cle_drive(action: str, ent: str) -> tuple[str, str]:
+    return action, C.canonique(ent).upper() if ent else ""
 
 
 def _lire_drive(action: str, ent: str, generation: int):
@@ -512,32 +523,70 @@ def _lire_drive(action: str, ent: str, generation: int):
         val = LECTURES_DRIVE[action](C.DRIVE_URL, C.DRIVE_JETON, *args)
         with m["verrou"]:
             if m["generation"] == generation:  # rien n'a été modifié pendant la lecture
-                m["donnees"][(action, ent)] = (time.time(), val)
+                m["donnees"][_cle_drive(action, ent)] = (time.time(), val, generation)
         return val
     finally:
         with m["verrou"]:
-            m["en_cours"].pop((action, ent, generation), None)
+            m["en_cours"].pop((*_cle_drive(action, ent), generation), None)
 
 
-def _tache_drive(action: str, ent: str = ""):
-    """Réponse en mémoire si elle est récente, sinon la lecture en cours (ou une nouvelle)."""
+def _tache_drive(action: str, ent: str = "", ancien_accepte: bool = False):
+    """(valeur, None) si elle est en mémoire, sinon (None, lecture en cours). Avec ancien_accepte, une
+    valeur un peu ancienne est rendue tout de suite et une relecture part en arrière-plan."""
     m = _memoire_drive()
+    ent = C.canonique(ent) if ent else ""
     with m["verrou"]:
-        v = m["donnees"].get((action, ent))
-        if v and time.time() - v[0] < DUREE_MEMOIRE_DRIVE:
+        v = m["donnees"].get(_cle_drive(action, ent))
+        if v and v[2] == m["generation"] and time.time() - v[0] < DUREE_MEMOIRE_DRIVE:
             return v[1], None
-        cle_t = (action, ent, m["generation"])
+        cle_t = (*_cle_drive(action, ent), m["generation"])
         fut = m["en_cours"].get(cle_t)
         if fut is None:
             fut = m["pool"].submit(_lire_drive, action, ent, m["generation"])
             m["en_cours"][cle_t] = fut
+        if v and ancien_accepte:
+            return v[1], None
     return None, fut
 
 
+def _vue(action: str, ent: str, val):
+    """Ajoute à la liste des documents ce qui est en cours d'envoi, de renommage ou de suppression."""
+    if action != "docs" or not isinstance(val, dict):
+        return val
+    m = _memoire_drive()
+    cle_e = _cle_drive("docs", ent)[1]
+    with m["verrou"]:
+        provisoires = [dict(d) for e, d in m["provisoires"].values() if e == cle_e]
+        surcharges = dict(m["surcharges"])
+    if not provisoires and not surcharges:
+        return val
+    fichiers = []
+    for d in val.get("fichiers", []):
+        if d.get("id") in surcharges:
+            if surcharges[d["id"]] is None:
+                continue
+            d = {**d, "nom": surcharges[d["id"]]}
+        fichiers.append(d)
+    return {**val, "fichiers": provisoires + fichiers}
+
+
 def lu(action: str, ent: str = ""):
-    """Lecture du Drive (« ents », « config », « docs », « etat ») en passant par la mémoire."""
+    """Lecture du Drive (« ents », « config », « docs », « etat ») : réponse récente, sinon on attend."""
     val, fut = _tache_drive(action, ent)
-    return val if fut is None else fut.result()
+    return _vue(action, ent, val if fut is None else fut.result())
+
+
+def lu_vite(action: str, ent: str = ""):
+    """Comme lu, mais rend tout de suite ce qui est en mémoire (relu en arrière-plan) : on n'attend
+    que la toute première fois."""
+    val, fut = _tache_drive(action, ent, ancien_accepte=True)
+    return _vue(action, ent, val if fut is None else fut.result())
+
+
+def deja_lu(action: str, ent: str = ""):
+    """Ce qui est en mémoire, sans jamais attendre (None si rien) ; une relecture part si besoin."""
+    val, _ = _tache_drive(action, ent, ancien_accepte=True)
+    return None if val is None else _vue(action, ent, val)
 
 
 def precharger_drive(ent: str) -> None:
@@ -547,13 +596,161 @@ def precharger_drive(ent: str) -> None:
 
 
 def oublier_drive() -> None:
-    """Après une modification sur le Drive : les prochaines lectures repartent du Drive."""
+    """Après une modification sur le Drive : ce qui est en mémoire reste affiché, mais sera relu."""
     m = _memoire_drive()
     with m["verrou"]:
-        m["donnees"].clear()
         m["generation"] += 1
     for k in ("archives_docs", "etat_sauvegarde", "archives_entreprises", "derniers_docs"):
-        st.session_state.pop(k, None)  # l'onglet Archives montrera tout de suite les nouveaux documents
+        st.session_state.pop(k, None)
+
+
+def memoriser(action: str, ent: str, val) -> None:
+    """Range une réponse toute fraîche du Drive (ex. après un changement de dossier) : pas besoin de relire."""
+    m = _memoire_drive()
+    with m["verrou"]:
+        m["donnees"][_cle_drive(action, ent)] = (time.time(), val, m["generation"])
+
+
+def _modifier_docs(fn) -> None:
+    """Applique fn(liste des fichiers) à toutes les listes de documents en mémoire (verrou pris)."""
+    m = _memoire_drive()
+    for cle_d, (t, val, g) in list(m["donnees"].items()):
+        if cle_d[0] == "docs" and isinstance(val, dict):
+            m["donnees"][cle_d] = (t, {**val, "fichiers": fn(cle_d[1], list(val.get("fichiers", [])))}, g)
+
+
+def _executer(tache: str, libelle: str, travail, apres=None) -> None:
+    """Travail Drive en arrière-plan ; apres(résultat) met la mémoire à jour (verrou pris)."""
+    m = _memoire_drive()
+    try:
+        res = travail()
+        etat, message = "ok", (res if isinstance(res, str) else "")
+    except drive.DoublonDrive as err:
+        res, etat = None, "doublon"
+        message = f"« {libelle} » est déjà sur le Drive : [{err.nom}]({err.url}). Non renvoyé (pas de doublon)."
+    except (drive.ErreurDrive, scan.ErreurScan) as err:
+        res, etat, message = None, "erreur", f"« {libelle} » : {err}"
+    except Exception as err:  # noqa: BLE001 - l'erreur est montrée à l'utilisateur
+        res, etat, message = None, "erreur", f"« {libelle} » : erreur inattendue ({type(err).__name__})."
+    with m["verrou"]:
+        m["provisoires"].pop(tache, None)
+        if apres is not None:
+            try:
+                apres(res if etat == "ok" else None)
+            except Exception:  # noqa: BLE001 - la relecture du Drive corrigera
+                pass
+        m["generation"] += 1  # tout sera relu depuis le Drive, en arrière-plan
+        m["taches"][tache].update(etat=etat, message=message, fin=time.time())
+
+
+def lancer(libelle: str, travail, apres=None, provisoire: tuple[str, dict] | None = None,
+           texte_ok: str = "") -> str:
+    """Démarre un travail Drive en arrière-plan et rend la main tout de suite."""
+    m = _memoire_drive()
+    tache = hashlib.sha256(f"{time.time()}|{libelle}|{id(travail)}".encode()).hexdigest()[:16]
+    with m["verrou"]:
+        for k in [k for k, t in m["taches"].items() if t.get("fin") and time.time() - t["fin"] > 3600]:
+            m["taches"].pop(k, None)
+        m["taches"][tache] = {"libelle": libelle, "etat": "en_cours", "message": "", "fin": None,
+                              "texte_ok": texte_ok}
+        if provisoire:
+            ent_p, doc_p = provisoire
+            m["provisoires"][tache] = (_cle_drive("docs", ent_p)[1],
+                                       {"id": "", "en_cours": True, "archive": True, **doc_p})
+    st.session_state.setdefault("mes_taches", []).append(tache)
+    m["envois"].submit(_executer, tache, libelle, travail, apres)
+    return tache
+
+
+def doc_depose(ent: str, doc: dict):
+    """Fonction « apres » d'un envoi : le document arrive dans la liste en mémoire sans relire le Drive."""
+    def apres(rep_):
+        if not rep_:
+            return
+        id_a = rep_.get("archiveId") or ""
+        if not id_a:
+            return  # ancien script : la relecture du Drive l'ajoutera
+        nouveau = {"date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "taille": 0, "salarie": "",
+                   "annee": "", "mois": "", "axe": "factures", **doc,
+                   "id": id_a, "nom": rep_.get("nom") or doc.get("nom", ""),
+                   "url": rep_.get("archiveUrl") or rep_.get("url", "")}
+        cle_e = _cle_drive("docs", ent)[1]
+        _modifier_docs(lambda e, fs: ([nouveau] + [f for f in fs if f.get("id") != id_a]) if e == cle_e else fs)
+    return apres
+
+
+def renommer_vite(doc: dict, nouveau: str) -> None:
+    """Le nouveau nom s'affiche tout de suite ; le Drive est renommé en arrière-plan."""
+    m = _memoire_drive()
+    id_d, ancien = doc.get("id", ""), doc.get("nom", "")
+    base, point, ext = ancien.rpartition(".")
+    nom_aff = f"{' '.join(nouveau.split())}.{ext}" if point and ext.isalnum() and len(ext) <= 5 else nouveau.strip()
+    with m["verrou"]:
+        m["surcharges"][id_d] = nom_aff
+
+    def travail():
+        return drive.renommer(C.DRIVE_URL, C.DRIVE_JETON, id_d, nouveau)
+
+    def apres(nom_final):
+        m["surcharges"].pop(id_d, None)
+        if nom_final:
+            _modifier_docs(lambda e, fs: [{**f, "nom": nom_final} if f.get("id") == id_d else f for f in fs])
+
+    lancer(ancien, travail, apres, texte_ok=f"« {ancien} » renommé en « {nom_aff} ».")
+
+
+def supprimer_vite(doc: dict) -> None:
+    """Le document disparaît tout de suite de la liste ; il part à la corbeille du Drive en arrière-plan."""
+    m = _memoire_drive()
+    id_d = doc.get("id", "")
+    with m["verrou"]:
+        m["surcharges"][id_d] = None
+
+    def apres(nom_sup):
+        m["surcharges"].pop(id_d, None)
+        if nom_sup is not None:
+            _modifier_docs(lambda e, fs: [f for f in fs if f.get("id") != id_d])
+
+    lancer(doc.get("nom", ""), lambda: drive.supprimer(C.DRIVE_URL, C.DRIVE_JETON, id_d) or doc.get("nom", ""),
+           apres, texte_ok=f"« {doc.get('nom', '')} » a été mis à la corbeille du Drive.")
+
+
+def suivi_taches() -> None:
+    """Petit bandeau des envois en cours ; rafraîchi chaque seconde tant qu'il y en a."""
+    m = _memoire_drive()
+    mes = st.session_state.get("mes_taches", [])
+    with m["verrou"]:
+        en_cours = any(m["taches"].get(t, {}).get("etat") == "en_cours" for t in mes)
+
+    @st.fragment(run_every=1.0 if en_cours else None)
+    def bandeau():
+        with m["verrou"]:
+            taches = [(t, dict(m["taches"][t])) for t in st.session_state.get("mes_taches", []) if t in m["taches"]]
+        attente = [x for _, x in taches if x["etat"] == "en_cours"]
+        finies = [(t, x) for t, x in taches if x["etat"] != "en_cours"]
+        if attente:
+            st.markdown(
+                f'<div class="carte-info info envoi-en-cours"><span class="tag-carte">⏳ GOOGLE DRIVE</span><p>'
+                f'{pluriel(len(attente), "document")} en cours… Vous pouvez continuer : '
+                + html.escape(", ".join(x["libelle"] for x in attente[:4])) + ("…" if len(attente) > 4 else "")
+                + "</p></div>", unsafe_allow_html=True)
+        for t, x in finies:
+            st.session_state["mes_taches"].remove(t)
+            if x["etat"] == "ok":
+                st.toast(x.get("texte_ok") or f"Envoyé : {x['message'] or x['libelle']}", icon=":material/check_circle:")
+            else:
+                st.session_state.setdefault("erreurs_taches", []).append(x["message"])
+        if finies and not attente:
+            st.rerun()  # toute la page se met à jour (listes, compteurs) et le suivi s'arrête
+
+    if mes:
+        bandeau()
+    for err in st.session_state.get("erreurs_taches", []):
+        st.error(err, icon=":material/error:")
+    if st.session_state.get("erreurs_taches") and st.button("J'ai compris", key="effacer_erreurs_taches",
+                                                             type="tertiary", icon=":material/close:"):
+        st.session_state.pop("erreurs_taches", None)
+        st.rerun()
 
 
 PAGES = [
@@ -639,6 +836,9 @@ def donnees_mois(tabs: dict) -> pd.DataFrame:
 
 
 # --------------------------------------------------------------------------- accueil
+if C.DRIVE_URL and C.DRIVE_JETON:
+    suivi_taches()  # envois Drive en arrière-plan : en cours, réussis, erreurs
+
 if page == "accueil":
     entete("Accueil", AUJOURDHUI)
     tout = donnees_mois(du_mois)
@@ -827,16 +1027,10 @@ def fenetre_suppression(doc: dict) -> None:
     if c1.button("Annuler", width="stretch"):
         st.rerun()
     if c2.button("Supprimer", type="primary", icon=":material/delete:", width="stretch"):
-        try:
-            nom_sup = drive.supprimer(C.DRIVE_URL, C.DRIVE_JETON, doc.get("id", ""))
-            ss["suppression_ok"] = nom_sup or doc.get("nom", "")
-            ss.pop("derniers_docs", None)
-            oublier_drive()
-            ss.pop("archives_docs", None)
-            ss["relire_docs"] = True
-            st.rerun()
-        except drive.ErreurDrive as err:
-            st.error(str(err))
+        supprimer_vite(doc)  # disparaît tout de suite ; la corbeille du Drive suit en arrière-plan
+        if ss.get("derniers_docs"):
+            ss["derniers_docs"] = [d for d in ss["derniers_docs"] if d.get("id") != doc.get("id")]
+        st.rerun()
 
 
 @st.dialog("Renommer le document")
@@ -856,17 +1050,13 @@ def fenetre_renommer(doc: dict) -> None:
         st.rerun()
     if c2.button("Renommer", type="primary", icon=":material/edit:", width="stretch", key="ren_ok",
                  disabled=not (nouveau or "").strip() or (nouveau or "").strip() == base):
-        try:
-            with st.spinner("Renommage sur le Drive…"):
-                nom_n = drive.renommer(C.DRIVE_URL, C.DRIVE_JETON, doc.get("id", ""), nouveau)
-            oublier_drive()
-            ss["renommage_ok"] = (ancien, nom_n)
-            st.rerun()
-        except drive.ErreurDrive as err:
-            st.error(str(err))
+        renommer_vite(doc, nouveau)  # nouveau nom affiché tout de suite ; le Drive suit en arrière-plan
+        st.rerun()
 
 
 def carte_document(d: dict, cle_: str, detail: str) -> None:
+    if d.get("en_cours"):
+        detail = "⏳ Envoi en cours · " + detail
     if d.get("archive") and d.get("id"):  # documents des archives : renommables
         l1, l4, l2, l3 = st.columns([11, 1.3, 1.3, 1.3], vertical_alignment="center")
         if l4.button("", icon=":material/edit:", key=f"ren_{cle_}", help="Renommer ce document", width="stretch"):
@@ -891,15 +1081,16 @@ def envoyer_doc_salarie(ent: str, salarie: str, type_doc: str, jour: date, fichi
     try:
         contenu = fichier.getvalue()
         mime = drive.verifier(fichier.name, contenu)
-        rep = drive.deposer_salarie(C.DRIVE_URL, C.DRIVE_JETON, ent, salarie, type_doc, jour, mime, contenu)
-        ss.pop("archives_docs", None)
-        oublier_drive()
-        ss.pop("archives_entreprises", None)
-        return True, f"{type_doc} de {salarie} classée dans les Archives : {rep.get('nom', '')}"
-    except drive.DoublonDrive as err:
-        return False, f"Ce document est déjà classé pour {salarie} : [{err.nom}]({err.url})."
     except drive.ErreurDrive as err:
         return False, str(err)
+    ent = C.canonique(ent)
+    nom_d = drive.nom_salarie(type_doc, salarie, jour, mime)
+    doc = {"nom": nom_d, "type": mime, "taille": len(contenu), "axe": "salaries", "salarie": drive.propre(salarie, 60),
+           "description": f"{type_doc} · {ent} · {salarie}"}
+    lancer(nom_d, lambda: drive.deposer_salarie(C.DRIVE_URL, C.DRIVE_JETON, ent, salarie, type_doc, jour, mime,
+                                                contenu),
+           doc_depose(ent, doc), provisoire=(ent, doc), texte_ok=f"{type_doc} de {salarie} classée : {nom_d}")
+    return True, f"{type_doc} de {salarie} : envoi vers les Archives en cours (vous pouvez continuer)."
 
 
 @st.dialog("Archiver l'historique")
@@ -981,12 +1172,11 @@ if page == "docs":
     else:
         st.caption("Les fichiers sont envoyés dans le dossier Google Drive choisi pour l'entreprise, et une copie "
                    "est classée dans vos Archives (votre Drive, non partagé). L'application n'en garde aucune copie.")
-        if "drive_config" not in ss:
-            try:
-                ss["drive_config"] = lu("config")
-            except drive.ErreurDrive as err:
-                st.error(str(err))
-                ss["drive_config"] = {}
+        try:
+            ss["drive_config"] = lu_vite("config")
+        except drive.ErreurDrive as err:
+            st.error(str(err))
+            ss["drive_config"] = {}
         config_drive = ss["drive_config"]
 
         @st.dialog("Choisir le dossier Drive", width="large")
@@ -1009,6 +1199,7 @@ if page == "docs":
                     try:
                         ss["drive_config"] = drive.choisir(C.DRIVE_URL, C.DRIVE_JETON, entreprise, pile[-1]["id"])
                         oublier_drive()
+                        memoriser("config", "", ss["drive_config"])
                     except drive.ErreurDrive as err:
                         st.error(str(err))
                         return
@@ -1032,6 +1223,7 @@ if page == "docs":
                              icon=":material/restart_alt:"):
                     ss["drive_config"] = drive.choisir(C.DRIVE_URL, C.DRIVE_JETON, entreprise, "")
                     oublier_drive()
+                    memoriser("config", "", ss["drive_config"])
                     ss.pop("pile_dossiers", None)
                     st.rerun()
 
@@ -1153,48 +1345,53 @@ if page == "docs":
                 libelle = "Envoyer le scan (PDF)"
             envoyer = st.button(libelle, icon=":material/cloud_upload:", type="primary",
                                 width="stretch", disabled=not a_envoyer)
-        if envoyer and a_envoyer and mode == "Scanner":
-            try:
-                with st.spinner("Fabrication du PDF…"):
-                    pages_pdf = []
-                    for empreinte_x, contenu_x in pages_photo:
-                        et_x = etat_scan.get(empreinte_x) or {"rot": 0, "coins": None}
-                        pages_pdf.append(scan.traiter(contenu_x, rendu, et_x.get("coins"), et_x.get("rot", 0))[0])
-                    a_envoyer = [("scan.pdf", scan.en_pdf(pages_pdf))]
-            except scan.ErreurScan as err:
-                st.error(str(err))
-                a_envoyer = []
         if envoyer and a_envoyer:
-            envoyes, erreurs = [], []
-            with st.spinner("Envoi vers Google Drive…"):
-                vus = set()  # même fichier choisi deux fois dans le même envoi
-                for nom_origine, contenu in a_envoyer:
-                    try:
+            # L'envoi part en arrière-plan : la page rend la main tout de suite (le PDF du scan est
+            # fabriqué pendant l'envoi) et le document apparaît déjà dans les Archives.
+            if mode == "Scanner":
+                pages_x = [(c, dict(etat_scan.get(e) or {"rot": 0, "coins": None})) for e, c in pages_photo]
+
+                def fabriquer(pages_x=pages_x, rendu=rendu):
+                    return scan.en_pdf([scan.traiter(c, rendu, et.get("coins"), et.get("rot", 0))[0]
+                                        for c, et in pages_x])
+                a_envoyer = [("scan.pdf", fabriquer)]
+            erreurs, n_envoi = [], 0
+            vus = set()  # même fichier choisi deux fois dans le même envoi
+            description = f"{type_doc} · {ent}" + (f" · {note}" if note else "")
+            for nom_origine, contenu in a_envoyer:
+                try:
+                    if callable(contenu):
+                        mime = "application/pdf"
+                    else:
                         if drive.empreinte(contenu) in vus:
                             continue
                         vus.add(drive.empreinte(contenu))
                         mime = drive.verifier(nom_origine, contenu)
-                        nom_f = drive.nom_fichier(jour, note, montant, mime, type_doc)
-                        rep = drive.deposer(C.DRIVE_URL, C.DRIVE_JETON, drive.chemin(jour, ent), nom_f, mime, contenu,
-                                            description=f"{type_doc} · {ent}" + (f" · {note}" if note else ""),
-                                            entreprise=ent, jour=jour)
-                        envoyes.append((rep.get("nom", nom_f), rep.get("url", "")))
-                    except drive.DoublonDrive as err:
-                        erreurs.append(f"« {nom_origine} » est déjà sur le Drive : [{err.nom}]({err.url}). "
-                                       "Non renvoyé (pas de doublon). Supprimez-le d'abord si vous voulez le remplacer.")
-                    except drive.ErreurDrive as err:
-                        erreurs.append(str(err))
-            ss["depot_resultat"] = (envoyes, erreurs)
-            ss.pop("derniers_docs", None)  # la liste sera relue depuis le Drive
-            oublier_drive()
-            if envoyes:
+                except drive.ErreurDrive as err:
+                    erreurs.append(str(err))
+                    continue
+                nom_f = drive.nom_fichier(jour, note, montant, mime, type_doc)
+                doc_f = {"nom": nom_f, "type": mime, "taille": 0 if callable(contenu) else len(contenu),
+                         "axe": "factures", "annee": str(jour.year),
+                         "mois": f"{jour.month:02d} - {drive.MOIS[jour.month - 1]}", "description": description}
+
+                def travail(contenu=contenu, mime=mime, nom_f=nom_f):
+                    octets = contenu() if callable(contenu) else contenu
+                    return drive.deposer(C.DRIVE_URL, C.DRIVE_JETON, drive.chemin(jour, ent), nom_f, mime, octets,
+                                         description=description, entreprise=ent, jour=jour)
+                lancer(nom_f, travail, doc_depose(ent, doc_f), provisoire=(ent, doc_f), texte_ok=f"Envoyé : {nom_f}")
+                n_envoi += 1
+            ss["depot_resultat"] = (n_envoi, erreurs)
+            ss.pop("derniers_docs", None)
+            if n_envoi:
                 ss["depot_n"] += 1  # vide la zone de dépôt
                 ss.pop("scan_memo", None)  # efface les pages scannées de la mémoire
                 ss.pop("scan_etat", None)
             st.rerun()
-        envoyes, erreurs = ss.pop("depot_resultat", ([], []))
-        for nom_f, url in envoyes:
-            st.success(f"Envoyé : [{nom_f}]({url})", icon=":material/check_circle:")
+        n_envoi, erreurs = ss.pop("depot_resultat", (0, []))
+        if n_envoi:
+            st.success(f"{pluriel(n_envoi, 'document')} en cours d'envoi vers le Drive : vous pouvez continuer, "
+                       "ils sont déjà visibles dans les Archives.", icon=":material/cloud_upload:")
         for err in erreurs:
             st.error(err, icon=":material/error:")
 
@@ -1230,67 +1427,55 @@ if page == "archives":
         if msg := ss.pop("doc_salarie_ok", None):
             st.success(msg, icon=":material/check_circle:")
         ss.pop("relire_docs", None)
-        # Première ouverture : les lectures du Drive partent en même temps (au lieu de l'une après l'autre).
+        # Tout s'affiche depuis la mémoire, sans attendre le Drive (relu en arrière-plan). On n'attend
+        # qu'à la toute première ouverture, avec les lectures lancées en même temps.
         ent_prevue = ss.get(f"archive_ent_{nom}") or nom
-        a_lire = {}
-        if "archives_entreprises" not in ss:
-            a_lire["ents"] = ("ents", "")
-        if "drive_config" not in ss:
-            a_lire["config"] = ("config", "")
-        if ent_prevue not in ss.get("archives_docs", {}):
-            a_lire["docs"] = ("docs", ent_prevue)
-        if ent_prevue not in ss.get("etat_sauvegarde", {}):
-            a_lire["etat"] = ("etat", ent_prevue)
-        if a_lire:
-            taches = {k: _tache_drive(*a) for k, a in a_lire.items()}  # en parallèle, ou déjà en mémoire
-            res = {k: v for k, (v, f) in taches.items() if f is None}
-            if len(res) < len(taches):
-                with st.spinner("Lecture des archives…"):
-                    for k, (v, f) in taches.items():
-                        if f is not None:
-                            try:
-                                res[k] = f.result()
-                            except Exception:  # noqa: BLE001 - on relira normalement plus bas
-                                pass
-            if "ents" in res:
-                ss["archives_entreprises"] = res["ents"]
-            if "config" in res:
-                ss["drive_config"] = res["config"]
-            if "docs" in res:
-                ss.setdefault("archives_docs", {})[ent_prevue] = res["docs"]
-            if "etat" in res and ss.get("drive_config", {}).get(ent_prevue.strip().upper()):
-                ss.setdefault("etat_sauvegarde", {})[ent_prevue] = res["etat"]
-        if "archives_entreprises" not in ss:
-            try:
-                ss["archives_entreprises"] = lu("ents")
-            except drive.ErreurDrive as err:
-                st.error(str(err))
-                ss["archives_entreprises"] = []
+        premieres = [f for _, f in (_tache_drive(a_, e_, ancien_accepte=True)
+                                    for a_, e_ in (("ents", ""), ("config", ""), ("docs", ent_prevue)))
+                     if f is not None]
+        if premieres:
+            with st.spinner("Lecture des archives…"):
+                for f in premieres:
+                    try:
+                        f.result()
+                    except Exception:  # noqa: BLE001 - l'erreur est montrée plus bas
+                        pass
+        try:
+            ents_drive = lu_vite("ents")
+        except drive.ErreurDrive as err:
+            st.error(str(err))
+            ents_drive = []
+        try:
+            ss["drive_config"] = lu_vite("config")
+        except drive.ErreurDrive:
+            ss["drive_config"] = {}
         ents: list[str] = []
-        for e in noms + ss["archives_entreprises"]:
+        for e in noms + ents_drive:
             if e and e.upper() not in {x.upper() for x in ents}:
                 ents.append(e)
         a1, a2 = st.columns([5, 1.4], vertical_alignment="bottom")
         defaut = next((e for e in ents if e.upper() == str(nom).upper()), ents[0])
         ent_a = a1.pills("Dossier d'archives", ents, default=defaut, key=f"archive_ent_{nom}") or defaut
         if a2.button("Actualiser", icon=":material/refresh:", width="stretch"):
-            ss.pop("etat_sauvegarde", None)
-            ss.pop("archives_docs", None)
             oublier_drive()
-            ss.pop("archives_entreprises", None)
+            ss["archives_frais"] = True
             st.rerun()
-        cache = ss.setdefault("archives_docs", {})
-        if ent_a not in cache:
-            try:
+        try:
+            if ss.pop("archives_frais", False):
                 with st.spinner("Lecture des archives…"):
-                    cache[ent_a] = lu("docs", ent_a)
-            except drive.ErreurDrive as err:
-                st.error(str(err))
-                cache[ent_a] = {"fichiers": [], "salaries": []}
-        tous_docs = cache[ent_a]["fichiers"]
+                    docs_val = lu("docs", ent_a)
+            else:
+                docs_val = lu_vite("docs", ent_a)
+        except drive.ErreurDrive as err:
+            st.error(str(err))
+            docs_val = {"fichiers": [], "salaries": []}
+        tous_docs = [dict(d) for d in docs_val.get("fichiers", [])]  # copies : la mémoire est partagée
+        cache = {ent_a: {**docs_val, "fichiers": tous_docs}}
         for d in tous_docs:
             d["archive"] = True
             d["genre"] = (d.get("description") or "").split(" · ")[0].split("\n")[0] or "Autre"
+            if d.get("axe", "factures") == "factures":
+                d["annee"], d["mois"] = drive.classement(d)
         axe = st.segmented_control("Partie", ["factures", "salaries", "bulletins"], default="factures",
                                    key="archive_axe",
                                    format_func={"factures": "🧾 Factures et tickets",
@@ -1298,21 +1483,15 @@ if page == "archives":
                                                 "bulletins": "💶 Bulletins de salaire"}.get) or "factures"
 
         if axe == "factures":
-            if "drive_config" not in ss:
-                try:
-                    ss["drive_config"] = lu("config")
-                except drive.ErreurDrive:
-                    ss["drive_config"] = {}
             if ss["drive_config"].get(ent_a.strip().upper()):
-                etats = ss.setdefault("etat_sauvegarde", {})
-                if ent_a not in etats:
-                    try:
-                        with st.spinner("Vérification de la sauvegarde…"):
-                            etats[ent_a] = lu("etat", ent_a)
-                    except drive.ErreurDrive as err:
-                        etats[ent_a] = {"erreur": str(err)}
-                et = etats[ent_a]
-                if et.get("erreur"):
+                # la vérification (lente) se fait en arrière-plan : la page ne l'attend jamais
+                val_et, fut_et = _tache_drive("etat", ent_a, ancien_accepte=True)
+                et = val_et or {}
+                if val_et is None and fut_et is not None and fut_et.done() and fut_et.exception():
+                    et = {"erreur": str(fut_et.exception())}
+                if not et:
+                    st.caption("🔄 Vérification de la sauvegarde en cours…")
+                elif et.get("erreur"):
                     st.caption(f"Vérification de la sauvegarde impossible : {et['erreur']}")
                 elif et.get("dossier"):
                     dossier_p = html.escape(str(et["dossier"]))
@@ -1333,7 +1512,6 @@ if page == "archives":
                     if b1.button("Archiver maintenant" if et.get("nbManquants") else "Vérifier / archiver à nouveau",
                                  icon=":material/history:", width="stretch",
                                  type="primary" if et.get("nbManquants") else "secondary"):
-                        ss["etat_sauvegarde"] = {}
                         fenetre_reprise(ent_a)
                     if et.get("auto"):
                         b2.markdown("<p class='tuile-detail' style='margin-top:.6rem'>🔄 Sauvegarde automatique active : "
@@ -1445,28 +1623,19 @@ if page == "archives":
                     if st.button(f"Classer {pluriel(len(fichiers_b), 'bulletin')}", type="primary",
                                  icon=":material/cloud_upload:", width="stretch", disabled=bool(manque_b)):
                         par_libelle = {bu.libelle(p): p for p in options_p}
-                        barre_b = st.progress(0.0, text="Classement…")
-                        ok_b, deja_b, err_b = 0, [], []
-                        for i, (f, (_, ligne)) in enumerate(zip(fichiers_b, choix_b.iterrows())):
+                        for f, (_, ligne) in zip(fichiers_b, choix_b.iterrows()):
                             annee_b, mois_b = par_libelle[ligne["Mois"]]
-                            try:
-                                drive.deposer_bulletin(C.DRIVE_URL, C.DRIVE_JETON, ent_a, ligne["Salarié"],
-                                                       annee_b, mois_b, f.getvalue())
-                                ok_b += 1
-                            except drive.DoublonDrive:
-                                deja_b.append(f.name)
-                            except drive.ErreurDrive as err:
-                                err_b.append(f"{f.name} : {err}")
-                            barre_b.progress((i + 1) / len(fichiers_b), text=f"{i + 1} / {len(fichiers_b)}")
-                        ss.pop("archives_docs", None)
-                        oublier_drive()
+                            sal_b, contenu_b = ligne["Salarié"], f.getvalue()
+                            nom_b = drive.nom_bulletin(sal_b, annee_b, mois_b)
+                            doc_b = {"nom": nom_b, "type": "application/pdf", "taille": len(contenu_b),
+                                     "axe": "salaries", "salarie": drive.propre(sal_b, 60),
+                                     "description": f"{bu.TYPE} · {ent_a} · {sal_b} · {annee_b}-{mois_b:02d}"}
+                            lancer(nom_b, lambda e=ent_a, s_=sal_b, a_=annee_b, m_=mois_b, c=contenu_b:
+                                   drive.deposer_bulletin(C.DRIVE_URL, C.DRIVE_JETON, e, s_, a_, m_, c),
+                                   doc_depose(ent_a, doc_b), provisoire=(ent_a, doc_b), texte_ok=f"Classé : {nom_b}")
                         ss["bul_n"] += 1
-                        msg_b = f"{pluriel(ok_b, 'bulletin')} classé{'s' if ok_b > 1 else ''} dans les Archives."
-                        if deja_b:
-                            msg_b += f" Déjà classé{'s' if len(deja_b) > 1 else ''} : {', '.join(deja_b)}."
-                        if err_b:
-                            ss["bul_erreurs"] = err_b
-                        ss["doc_salarie_ok"] = msg_b
+                        ss["doc_salarie_ok"] = (f"{pluriel(len(fichiers_b), 'bulletin')} en cours de classement : "
+                                                "ils apparaissent déjà dans la liste, vous pouvez continuer.")
                         st.rerun()
             for e_b in ss.pop("bul_erreurs", []):
                 st.error(e_b)

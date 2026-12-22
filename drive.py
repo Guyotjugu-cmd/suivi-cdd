@@ -71,6 +71,38 @@ def nom_fichier(jour: date, nom: str, montant: float | None, mime: str, defaut: 
     return texte + "." + EXTENSION_DE[mime]
 
 
+def date_du_nom(nom: str) -> date | None:
+    """Date écrite dans le nom d'un document (« Carrefour (01-12-26).pdf », « 2026-12-01 … »), si elle est
+    plausible (pas d'année dans le futur lointain)."""
+    nom = str(nom or "")
+    trouve = re.search(r"(20\d\d)-(\d\d)-(\d\d)", nom)
+    essais = [(int(trouve.group(1)), int(trouve.group(2)), int(trouve.group(3)))] if trouve else []
+    for m in re.finditer(r"(?<!\d)(\d{1,2})[/\-:._ ](\d{1,2})[/\-:._ ](\d{4}|\d{2})(?!\d)", nom):
+        a = int(m.group(3))
+        essais.append((a + 2000 if a < 100 else a, int(m.group(2)), int(m.group(1))))
+    for a, mo, j in essais:
+        if 2015 <= a <= date.today().year + 1:
+            try:
+                return date(a, mo, j)
+            except ValueError:
+                continue
+    return None
+
+
+def classement(doc: dict) -> tuple[str, str]:
+    """(Année, « MM - Mois ») d'une facture des archives : la date écrite dans son nom d'abord (c'est celle
+    du document), sinon son dossier, sinon sa date d'ajout si le dossier indique une année impossible."""
+    jour = date_du_nom(doc.get("nom", ""))
+    if jour:
+        return str(jour.year), f"{jour.month:02d} - {MOIS[jour.month - 1]}"
+    annee, mois = str(doc.get("annee") or ""), str(doc.get("mois") or "")
+    if annee.isdigit() and not (2015 <= int(annee) <= date.today().year + 1):
+        d = str(doc.get("date", ""))
+        if re.match(r"20\d\d-\d\d", d):
+            return d[:4], f"{d[5:7]} - {MOIS[int(d[5:7]) - 1]}"
+    return annee, mois
+
+
 def chemin(jour: date, entreprise: str) -> list[str]:
     """Dossiers : Année / 12 - Décembre / Entreprise."""
     return [str(jour.year), f"{jour.month:02d} - {MOIS[jour.month - 1]}", propre(entreprise, 40)]
@@ -85,11 +117,19 @@ TYPES_SALARIE = ["DPAE", "Contrat de travail", "Autre"]
 TYPE_BULLETIN = "Bulletin de salaire"
 
 
+def nom_salarie(type_doc: str, salarie: str, jour: date, mime: str) -> str:
+    return f"{propre(type_doc, 30)} - {propre(salarie, 60)} ({jour:%d-%m-%y}).{EXTENSION_DE[mime]}"
+
+
+def nom_bulletin(salarie: str, annee: int, mois: int) -> str:
+    return f"{TYPE_BULLETIN} - {propre(salarie, 60)} ({mois:02d}-{annee}).pdf"
+
+
 def deposer_salarie(url: str, jeton: str, entreprise: str, salarie: str, type_doc: str, jour: date, mime: str,
                     contenu: bytes) -> dict:
     """Document d'un salarié (DPAE, contrat) : uniquement dans les archives, Entreprise / Salariés / Nom."""
     entreprise = canonique(entreprise)
-    nom = f"{propre(type_doc, 30)} - {propre(salarie, 60)} ({jour:%d-%m-%y}).{EXTENSION_DE[mime]}"
+    nom = nom_salarie(type_doc, salarie, jour, mime)
     return _appel(url, jeton, {"action": "deposer", "nom": nom, "type": mime, "entreprise": entreprise,
                                "seulementArchive": True,
                                "archive": [propre(entreprise, 40), "Salariés", propre(salarie, 60)],
@@ -104,7 +144,7 @@ def deposer_bulletin(url: str, jeton: str, entreprise: str, salarie: str, annee:
     if type_reel(contenu) != "application/pdf":
         raise ErreurDrive("Les bulletins de salaire doivent être des PDF.")
     entreprise = canonique(entreprise)
-    nom = f"{TYPE_BULLETIN} - {propre(salarie, 60)} ({mois:02d}-{annee}).pdf"
+    nom = nom_bulletin(salarie, annee, mois)
     return _appel(url, jeton, {"action": "deposer", "nom": nom, "type": "application/pdf", "entreprise": entreprise,
                                "seulementArchive": True,
                                "archive": [propre(entreprise, 40), "Salariés", propre(salarie, 60)],
