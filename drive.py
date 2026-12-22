@@ -13,7 +13,13 @@ import re
 import unicodedata
 from datetime import date
 
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
 import requests
+
+from config import canonique, variantes
 
 TAILLE_MAX = 20 * 1024 * 1024  # 20 Mo
 EXTENSIONS = ["pdf", "jpg", "jpeg", "png", "heic", "heif", "webp"]
@@ -82,6 +88,7 @@ TYPE_BULLETIN = "Bulletin de salaire"
 def deposer_salarie(url: str, jeton: str, entreprise: str, salarie: str, type_doc: str, jour: date, mime: str,
                     contenu: bytes) -> dict:
     """Document d'un salarié (DPAE, contrat) : uniquement dans les archives, Entreprise / Salariés / Nom."""
+    entreprise = canonique(entreprise)
     nom = f"{propre(type_doc, 30)} - {propre(salarie, 60)} ({jour:%d-%m-%y}).{EXTENSION_DE[mime]}"
     return _appel(url, jeton, {"action": "deposer", "nom": nom, "type": mime, "entreprise": entreprise,
                                "seulementArchive": True,
@@ -96,6 +103,7 @@ def deposer_bulletin(url: str, jeton: str, entreprise: str, salarie: str, annee:
     nommé « Bulletin de salaire - NOM (MM-AAAA).pdf »."""
     if type_reel(contenu) != "application/pdf":
         raise ErreurDrive("Les bulletins de salaire doivent être des PDF.")
+    entreprise = canonique(entreprise)
     nom = f"{TYPE_BULLETIN} - {propre(salarie, 60)} ({mois:02d}-{annee}).pdf"
     return _appel(url, jeton, {"action": "deposer", "nom": nom, "type": "application/pdf", "entreprise": entreprise,
                                "seulementArchive": True,
@@ -133,6 +141,8 @@ def empreinte(contenu: bytes) -> str:
 def _appel(url: str, jeton: str, donnees: dict, delai: int = 60) -> dict:
     if not url.startswith("https://script.google.com/"):
         raise ErreurDrive("Adresse du script Drive invalide (elle doit commencer par https://script.google.com/).")
+    if donnees.get("entreprise") and donnees.get("action") not in ("archives", "config"):
+        donnees = {**donnees, "entreprise": nom_pour_script(url, jeton, donnees["entreprise"])}
     try:
         r = requests.post(url, json={"jeton": jeton, **donnees}, timeout=delai)
         r.raise_for_status()
@@ -148,8 +158,43 @@ def _appel(url: str, jeton: str, donnees: dict, delai: int = 60) -> dict:
     return rep
 
 
+# ------------------------------------------------------------------ noms d'entreprise
+# Le script Google range le dossier choisi de chaque entreprise sous son nom tel qu'il a été écrit
+# (ex. « RCN VITICOL », la faute du Google Sheet). On lui envoie ce nom-là pour retrouver le dossier
+# partagé, mais les archives sont classées sous le bon nom (« RCN VITICOLE »).
+_CLES: dict = {"quand": 0.0, "noms": None}
+_VERROU_CLES = threading.Lock()
+
+
+def _retenir_cles(brut: dict) -> dict:
+    """Mémorise les noms connus du script et renvoie la configuration rangée sous les bons noms."""
+    noms, propre_c = {}, {}
+    for cle, v in (brut or {}).items():
+        bon = canonique(cle).upper()
+        if bon not in noms or cle.upper() == bon:  # le bon nom l'emporte s'il existe aussi
+            noms[bon] = cle
+            propre_c[bon] = v
+    with _VERROU_CLES:
+        _CLES.update(quand=time.time(), noms=noms)
+    return propre_c
+
+
+def nom_pour_script(url: str, jeton: str, entreprise: str) -> str:
+    """Nom sous lequel le script connaît le dossier partagé de cette entreprise (ou le bon nom)."""
+    bon = canonique(entreprise)
+    if len(variantes(bon)) == 1:
+        return bon
+    if _CLES["noms"] is None or time.time() - _CLES["quand"] > 600:
+        try:
+            config(url, jeton)
+        except ErreurDrive:
+            pass
+    return (_CLES["noms"] or {}).get(bon.upper(), bon)
+
+
 def deposer(url: str, jeton: str, dossiers: list[str], nom: str, mime: str, contenu: bytes,
             description: str = "", entreprise: str = "", jour: date | None = None) -> dict:
+    entreprise = canonique(entreprise)
     return _appel(url, jeton, {"action": "deposer", "chemin": dossiers, "nom": nom, "type": mime,
                                "entreprise": entreprise, "annee": jour.year if jour else None,
                                "mois": jour.month if jour else None,
@@ -176,14 +221,35 @@ def lire(url: str, jeton: str, id_fichier: str) -> tuple[str, str, bytes]:
 
 
 def entreprises_archivees(url: str, jeton: str) -> list[str]:
-    return _appel(url, jeton, {"action": "archives", "entreprise": ""}).get("entreprises", [])
+    noms: list[str] = []
+    for e in _appel(url, jeton, {"action": "archives", "entreprise": ""}).get("entreprises", []):
+        bon = canonique(e)
+        if bon and bon.upper() not in {n.upper() for n in noms}:
+            noms.append(bon)
+    return noms
 
 
 def archives(url: str, jeton: str, entreprise: str) -> dict:
     """Archives d'une entreprise : {"fichiers": [id, nom, url, date, taille, type, description, axe
     ("factures" ou "salaries"), annee, mois, salarie], "salaries": [noms des dossiers salariés]}."""
-    rep = _appel(url, jeton, {"action": "archives", "entreprise": entreprise}, 120)
-    return {"fichiers": rep.get("fichiers", []), "salaries": rep.get("salaries", [])}
+    noms = variantes(entreprise)
+    if len(noms) == 1:
+        reps = [_appel(url, jeton, {"action": "archives", "entreprise": noms[0]}, 120)]
+    else:  # le bon dossier et ceux des anciennes écritures, lus en même temps puis regroupés
+        with ThreadPoolExecutor(len(noms)) as pool:
+            reps = list(pool.map(lambda n: _appel(url, jeton, {"action": "archives", "entreprise": n}, 120), noms))
+    fichiers, vus, salaries = [], set(), []
+    for rep in reps:
+        for f in rep.get("fichiers", []):
+            if f.get("id") not in vus:
+                vus.add(f.get("id"))
+                fichiers.append(f)
+        for s_ in rep.get("salaries", []):
+            if s_.upper() not in {x.upper() for x in salaries}:
+                salaries.append(s_)
+    if len(reps) > 1:
+        fichiers.sort(key=lambda f: str(f.get("date", "")), reverse=True)
+    return {"fichiers": fichiers, "salaries": salaries}
 
 
 def reprendre(url: str, jeton: str, entreprise: str, maxi: int = 25) -> dict:
@@ -219,9 +285,10 @@ def dossiers(url: str, jeton: str, parent: str = "") -> dict:
 
 def choisir(url: str, jeton: str, entreprise: str, id_dossier: str) -> dict:
     """Mémorise le dossier de destination d'une entreprise (id vide = dossier par défaut)."""
-    return _appel(url, jeton, {"action": "choisir", "entreprise": entreprise, "id": id_dossier}).get("choix", {})
+    return _retenir_cles(_appel(url, jeton, {"action": "choisir", "entreprise": entreprise, "id": id_dossier})
+                         .get("choix", {}))
 
 
 def config(url: str, jeton: str) -> dict:
     """Dossiers choisis : {ENTREPRISE: {id, nom, entreprise}}."""
-    return _appel(url, jeton, {"action": "config"}).get("choix", {})
+    return _retenir_cles(_appel(url, jeton, {"action": "config"}).get("choix", {}))

@@ -1,4 +1,4 @@
-streamlit>=1.52
+streamlit==1.68.0   # version testée : évite une mise à jour surprise au redémarrage
 gspread>=6.0
 google-auth>=2.0
 pandas>=2.0

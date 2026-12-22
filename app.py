@@ -470,8 +470,8 @@ noms = [t.nom for t in du_mois.values()]
 if ss.get("entreprise") not in noms:
     ss["entreprise"] = noms[0]
 nom = ss["entreprise"]
-cle = sheets.cle_table(onglet, nom)
-table = tables[cle]
+table = next(t for t in du_mois.values() if t.nom == nom)
+cle = table.titre
 page = ss.setdefault("page", "accueil")
 
 types_connus = sorted(
@@ -545,6 +545,8 @@ def oublier_drive() -> None:
     with m["verrou"]:
         m["donnees"].clear()
         m["generation"] += 1
+    for k in ("archives_docs", "etat_sauvegarde", "archives_entreprises", "derniers_docs"):
+        st.session_state.pop(k, None)  # l'onglet Archives montrera tout de suite les nouveaux documents
 
 
 PAGES = [
@@ -1002,6 +1004,7 @@ if page == "docs":
             entreprises = list(dict.fromkeys([t.nom for t in tables.values()] + ["ROTTA", "Autre"]))
             ent = c1.selectbox("Entreprise", entreprises,
                                index=entreprises.index(nom) if nom in entreprises else 0, accept_new_options=True)
+            ent = C.canonique(ent) or "Autre"
             jour = c2.date_input("Date du document", value=date.today(), format="DD/MM/YYYY")
             montant = c3.number_input("Montant TTC (€)", min_value=0.0, step=0.01, value=None,
                                       placeholder="facultatif", key=f"montant_{ss['depot_n']}")

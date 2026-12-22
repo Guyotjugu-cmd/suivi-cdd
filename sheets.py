@@ -259,7 +259,8 @@ def analyser_onglet(onglet: str, valeurs: list[list], formules: list[list] | Non
                     if isinstance(cell, str) and cell.startswith("="):
                         cellules_formule.add((num, c))
 
-        tables.append(Table(cle_table(onglet, nom), i_ent + 1, colonnes, dict(cols), df, cellules_formule, onglet, nom))
+        tables.append(Table(cle_table(onglet, nom), i_ent + 1, colonnes, dict(cols), df, cellules_formule, onglet,
+                            config.canonique(nom)))
     return tables
 
 

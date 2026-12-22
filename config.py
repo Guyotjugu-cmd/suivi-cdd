@@ -140,3 +140,29 @@ COLONNES_TEXTE = {COL_NOM, COL_TYPE, COL_CONTRAT}
 
 # Écart (en %) entre "Total Estimation" et "Total BS Finale" au-delà duquel on alerte.
 SEUIL_ECART_PCT = 10.0
+
+
+# --- Noms d'entreprise -----------------------------------------------------------
+# Un même nom écrit de plusieurs façons (faute de frappe dans le Google Sheet, ancien dossier du Drive) :
+# l'application n'en montre qu'un, le bon, et regroupe tout ce qui a été classé sous les autres.
+ALIAS_ENTREPRISES = {"RCN VITICOL": "RCN VITICOLE"}
+
+
+def _cle_nom(nom: str) -> str:
+    return " ".join(str(nom or "").split()).upper()
+
+
+def canonique(nom: str) -> str:
+    """Le bon nom de l'entreprise (« RCN VITICOL » → « RCN VITICOLE »), les autres noms inchangés."""
+    propre = " ".join(str(nom or "").split())
+    return ALIAS_ENTREPRISES.get(_cle_nom(propre), propre)
+
+
+def variantes(nom: str) -> list[str]:
+    """Le bon nom puis toutes ses anciennes écritures."""
+    bon = canonique(nom)
+    return [bon] + [a for a, b in ALIAS_ENTREPRISES.items() if _cle_nom(b) == _cle_nom(bon) and _cle_nom(a) != _cle_nom(bon)]
+
+
+def meme_entreprise(a: str, b: str) -> bool:
+    return _cle_nom(canonique(a)) == _cle_nom(canonique(b))
