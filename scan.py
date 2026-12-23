@@ -24,7 +24,8 @@ Image.MAX_IMAGE_PIXELS = 60_000_000  # refuse les images démesurées (protectio
 COTE_MAX = 2200  # pixels, côté le plus long d'une page du PDF
 COTE_TRAVAIL = 2600  # la photo est réduite à cette taille avant traitement (rapide, reste net)
 
-RENDUS = ["Couleur nette", "Noir et blanc", "Photo d'origine"]
+RENDUS = ["Naturel", "Éclairci", "Noir et blanc"]
+MARGE = 0.012  # on rogne 1,2 % sur chaque bord : plus de bout de table ni de liseré
 TOUT = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]  # coins = photo entière
 
 
@@ -309,7 +310,9 @@ def redresser(img: Image.Image, coins: list[list[float]]) -> Image.Image:
         return img
     cible = np.array([[0, 0], [largeur - 1, 0], [largeur - 1, hauteur - 1], [0, hauteur - 1]], dtype="float32")
     page = cv2.warpPerspective(bgr, cv2.getPerspectiveTransform(pts, cible), (largeur, hauteur),
-                               flags=cv2.INTER_CUBIC)
+                               flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    mx, my = int(largeur * MARGE), int(hauteur * MARGE)
+    page = page[my:hauteur - my, mx:largeur - mx]
     return Image.fromarray(cv2.cvtColor(page, cv2.COLOR_BGR2RGB))
 
 
@@ -321,24 +324,29 @@ def _fond(canal: np.ndarray) -> np.ndarray:
 
 
 def ameliorer(img: Image.Image, rendu: str) -> Image.Image:
-    if rendu == RENDUS[2]:
+    """Naturel : la photo telle quelle (seulement recadrée).
+    Éclairci : réglage doux et uniforme sur toute la page (comme le curseur luminosité d'un téléphone),
+    aucune retouche locale, donc pas d'ombre ni d'effet « retouché ».
+    Noir et blanc : texte noir sur fond blanc."""
+    if rendu not in RENDUS[1:]:
         return img
-    bgr = _bgr(img).astype(np.float32)
-    if rendu == RENDUS[1]:  # noir et blanc : texte noir net sur fond blanc
-        gris = cv2.cvtColor(bgr.astype(np.uint8), cv2.COLOR_BGR2GRAY).astype(np.float32)
+    bgr = _bgr(img)
+    if rendu == RENDUS[2]:
+        gris = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
         norm = np.clip(gris / (_fond(gris.astype(np.uint8)).astype(np.float32) + 1) * 255, 0, 255)
         norm = np.clip((norm - 70) * 255 / (235 - 70), 0, 255).astype(np.uint8)
         return Image.fromarray(norm, mode="L")
-    # couleur nette : on retire les ombres canal par canal, fond blanc, couleurs gardées (logos, tampons)
-    canaux = []
-    for c in cv2.split(bgr):
-        f = _fond(c.astype(np.uint8)).astype(np.float32) + 1
-        canaux.append(np.clip(c / f * 255, 0, 255))
-    net = cv2.merge(canaux)
-    net = np.clip((net - 40) * 255 / (240 - 40), 0, 255).astype(np.uint8)
-    flou = cv2.GaussianBlur(net, (0, 0), 1.2)
-    net = cv2.addWeighted(net, 1.5, flou, -0.5, 0)  # léger renforcement de la netteté
-    return Image.fromarray(cv2.cvtColor(net, cv2.COLOR_BGR2RGB))
+    f = bgr.astype(np.float32)
+    gris = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    noir = float(np.percentile(gris, 1))
+    papier = np.percentile(f.reshape(-1, 3), 90, axis=0)  # couleur du papier
+    blanc = float(np.mean(papier))
+    # papier un peu plus blanc et neutre, sans toucher au reste ; effet limité
+    gain = np.clip(blanc / (papier + 1), 0.85, 1.15)
+    f = f * gain
+    bas, haut = min(noir, 40.0), max(blanc, 150.0)
+    f = (f - bas) * 245.0 / (haut - bas)
+    return Image.fromarray(cv2.cvtColor(np.clip(f, 0, 255).astype(np.uint8), cv2.COLOR_BGR2RGB))
 
 
 def traiter(contenu: bytes, rendu: str = RENDUS[0], coins: list[list[float]] | None = None,
@@ -362,7 +370,7 @@ def en_pdf(pages: list[Image.Image]) -> bytes:
         raise ErreurScan("Aucune page à assembler.")
     sortie = io.BytesIO()
     premiere, *suite = [p if p.mode in ("RGB", "L") else p.convert("RGB") for p in pages]
-    premiere.save(sortie, "PDF", save_all=True, append_images=suite, resolution=200.0, quality=82)
+    premiere.save(sortie, "PDF", save_all=True, append_images=suite, resolution=200.0, quality=90)
     return sortie.getvalue()
 
 

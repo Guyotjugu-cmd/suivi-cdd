@@ -324,7 +324,7 @@ def _colonne(sim: Simulation, *debuts: str) -> Colonne | None:
 
 
 def remplissage(sim: Simulation, salaries: list[dict], mois: int | None = None,
-                profil: str | None = None) -> Remplissage:
+                profil: str | None = None, defauts: dict[int, Any] | None = None) -> Remplissage:
     """Prépare la saisie de la simulation à partir des salariés du Tableau (nom, heures, jours, acompte).
     Un salarié déjà présent garde sa ligne (et son profil fiscal) ; les autres prennent les lignes vides ou
     celles des salariés qui ne sont plus dans le Tableau, qui sont vidées."""
@@ -334,6 +334,9 @@ def remplissage(sim: Simulation, salaries: list[dict], mois: int | None = None,
     source: dict[str, str] = {}  # « Brut / h » reste vide : le Google Sheet prend le taux horaire par défaut
     saisie = [c for c in sim.colonnes if c.modifiable]
     c_profil = _colonne(sim, "profil fiscal", "profil")
+    defauts = dict(defauts or {})  # colonne -> valeur pour les cases vides (profil fiscal, CPF CDD…)
+    if profil and c_profil is not None:
+        defauts.setdefault(c_profil.col, profil)
     valeurs: dict[tuple[int, int], Any] = {}
     voulus = {norm(s["nom"]): s for s in salaries if not vide(s.get("nom"))}
     occupees: dict[int, str] = {}  # ligne -> nom normalisé
@@ -358,12 +361,13 @@ def remplissage(sim: Simulation, salaries: list[dict], mois: int | None = None,
             for c in saisie:  # ligne reprise : on efface ce qui appartenait à l'ancien salarié
                 valeurs[(r, c.col)] = None
             valeurs[(r, c_nom.col)] = s["nom"]
-            if profil and c_profil is not None:
-                valeurs[(r, c_profil.col)] = profil
             nouveaux.append(s["nom"])
         else:
             manque += 1
             continue
+        for col, v in defauts.items():  # valeur par défaut seulement là où rien n'est saisi
+            if not vide(v) and vide(valeurs.get((r, col), sim.cellule(r, col).valeur)):
+                valeurs[(r, col)] = v
         for cle_, c in cols.items():
             if c is not None:
                 v = s.get(source.get(cle_, cle_))

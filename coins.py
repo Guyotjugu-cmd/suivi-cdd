@@ -16,7 +16,7 @@ _CSS = """
 .cadre img { display: block; width: auto; height: auto; max-width: 100%; max-height: 58vh;
              pointer-events: none; }
 .cadre svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-.zone { fill: rgba(217, 164, 58, 0.18); stroke: #D9A43A; stroke-width: 2.5; vector-effect: non-scaling-stroke; }
+.zone { fill: none; stroke: #D9A43A; stroke-width: 2.5; vector-effect: non-scaling-stroke; }
 .ombre { fill: rgba(14, 26, 48, 0.45); fill-rule: evenodd; }
 .poignee { position: absolute; width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%;
            touch-action: none; cursor: grab; display: flex; align-items: center; justify-content: center; }

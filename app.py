@@ -2198,17 +2198,26 @@ if page == "cotis":
                    + (f", et le mois de paie ({bu.libelle(periode_c)})" if periode_c else "")
                    + ". Un salarié déjà présent garde sa ligne et son profil fiscal ; les lignes des salariés qui "
                      "ne sont pas dans le Tableau sont vidées. Vous vérifiez avant d'enregistrer.")
-        c_prof = next((c for c in sim.colonnes if c.modifiable and co.norm(c.titre).startswith("profil")), None)
-        profil_def = None
-        if c_prof is not None and c_prof.choix:
-            profil_def = st.segmented_control(
-                "Profil fiscal des nouveaux salariés", c_prof.choix, default=None, key="cotis_profil_def",
-                help="Sans profil fiscal, le Google Sheet ne calcule pas la ligne. Les salariés déjà présents "
-                     "gardent le leur.") or None
+        # Listes déroulantes de la saisie (Profil fiscal, CPF CDD…) : une valeur pour toutes les cases vides
+        choix_c = [c for c in sim.colonnes if c.modifiable and c.genre == "choix" and c.choix
+                   and c.groupe == sim.colonnes[0].groupe]
+        defauts_c: dict[int, str] = {}
+        if choix_c:
+            cols_d = st.columns(len(choix_c))
+            for col_d, c in zip(cols_d, choix_c):
+                v_d = col_d.segmented_control(
+                    f"{c.titre} des nouveaux salariés", c.choix, default=None, key=f"cotis_def_{c.col}",
+                    help="Rempli pour les nouveaux salariés et là où la case est vide. Les valeurs déjà "
+                         "saisies ne changent pas." + (" Sans profil fiscal, le Google Sheet ne calcule pas la "
+                                                       "ligne." if co.norm(c.titre).startswith("profil") else ""))
+                if v_d:
+                    defauts_c[c.col] = v_d
+        profil_def = next((v for col, v in defauts_c.items()
+                           if any(c.col == col and co.norm(c.titre).startswith("profil") for c in choix_c)), None)
         if st.button(f"Remplir avec {nom} · {onglet}", icon=":material/move_down:",
                      type="primary", width="stretch", disabled=not sal_tab, key="cotis_btn_remplir") \
                 or ss.pop("cotis_remplir_suite", False):
-            r_c = co.remplissage(sim, sal_tab, periode_c[1] if periode_c else None, profil_def)
+            r_c = co.remplissage(sim, sal_tab, periode_c[1] if periode_c else None, defauts=defauts_c)
             if r_c.manque and not ss.get("cotis_remplir_essai"):
                 ss["cotis_vides"] += r_c.manque  # ajoute les lignes manquantes puis recommence
                 ss["cotis_remplir_suite"] = ss["cotis_remplir_essai"] = True
@@ -2293,9 +2302,24 @@ if page == "cotis":
             t += " "
         titres_uniques[c.col] = t
 
+    def case_a_cocher(c: co.Colonne) -> tuple[str, str] | None:
+        """Liste à 2 choix (Oui/Non, Résident/Non-résident) : case à cocher, modifiable d'un seul toucher.
+        Renvoie (valeur cochée, valeur décochée)."""
+        if not (c.modifiable and c.genre == "choix" and len(c.choix) == 2):
+            return None
+        a, b = c.choix
+        if co.norm(b) == "oui":
+            return b, a
+        if co.norm(a) == "oui":
+            return a, b
+        return b, a  # ex. coché = « Non-résident », décoché = « Résident »
+
     def valeur_affichee(c: co.Colonne, cel: co.Cellule):
         if not c.modifiable:
             return cel.affiche
+        if (cc := case_a_cocher(c)) is not None:
+            v = "" if co.vide(cel.valeur) else str(cel.valeur)
+            return True if v == cc[0] else False if v == cc[1] else None
         if c.genre == "nombre":
             return float(cel.valeur) if isinstance(cel.valeur, (int, float)) else None
         return "" if co.vide(cel.valeur) else str(cel.valeur)
@@ -2309,7 +2333,9 @@ if page == "cotis":
         [{titres_uniques[c.col]: valeur_affichee(c, cellule_vue(r, c)) for c in vues} for r in sim.lignes]
     )
     for c in vues:  # colonnes de nombres vides : type numérique, sinon la saisie serait refusée
-        if c.modifiable and c.genre == "nombre":
+        if case_a_cocher(c) is not None:
+            tableau[titres_uniques[c.col]] = tableau[titres_uniques[c.col]].astype("boolean")
+        elif c.modifiable and c.genre == "nombre":
             tableau[titres_uniques[c.col]] = pd.to_numeric(tableau[titres_uniques[c.col]], errors="coerce").astype(float)
     config_c = {}
     for c in vues:
@@ -2317,6 +2343,10 @@ if page == "cotis":
         aide = f"{c.groupe} · " if c.groupe else ""
         if not c.modifiable:
             config_c[t] = st.column_config.TextColumn(t, disabled=True, help=aide + "Calculé par le Google Sheet")
+        elif (cc := case_a_cocher(c)) is not None:
+            lib = c.titre if co.norm(cc[0]) == "oui" else f"{c.titre} : {cc[0]}"
+            config_c[t] = st.column_config.CheckboxColumn(
+                lib, help=aide + f"Un toucher : coché = {cc[0]}, décoché = {cc[1]}. Case grise = vide.")
         elif c.genre == "choix":
             config_c[t] = st.column_config.SelectboxColumn(t, options=[""] + c.choix, help=aide + "À saisir")
         elif c.genre == "nombre":
@@ -2325,7 +2355,8 @@ if page == "cotis":
         else:
             config_c[t] = st.column_config.TextColumn(t, help=aide + "À saisir")
     st.caption("Colonnes à saisir : celles avec le crayon. Les colonnes marquées « · » sont calculées par le "
-               "Google Sheet. « None » signifie case vide. Touchez deux fois une case pour la modifier.")
+               "Google Sheet. « None » signifie case vide. Touchez deux fois une case pour la modifier ; les cases à "
+               "cocher (profil fiscal, CPF) changent d'un seul toucher.")
     edite_c = st.data_editor(tableau, key=f"cotis_tab_{v_c}_{ss['cotis_vides']}_{'|'.join(choisis)}",
                              hide_index=True, num_rows="fixed", width="stretch", column_config=config_c,
                              disabled=[titres_uniques[c.col] for c in vues if not c.modifiable])
@@ -2334,7 +2365,10 @@ if page == "cotis":
     for i, r in enumerate(sim.lignes):
         for c in vues:
             if c.modifiable:
-                nouvelles[(r, c.col)] = edite_c.iloc[i][titres_uniques[c.col]]
+                v_e = edite_c.iloc[i][titres_uniques[c.col]]
+                if (cc := case_a_cocher(c)) is not None:  # case à cocher -> valeur de la liste
+                    v_e = cellule_vue(r, c).valeur if pd.isna(v_e) else cc[0] if bool(v_e) else cc[1]
+                nouvelles[(r, c.col)] = v_e
     if st.button("Ajouter une ligne vide", icon=":material/add:"):
         ss["cotis_vides"] += 1
         st.rerun()
