@@ -2198,10 +2198,17 @@ if page == "cotis":
                    + (f", et le mois de paie ({bu.libelle(periode_c)})" if periode_c else "")
                    + ". Un salarié déjà présent garde sa ligne et son profil fiscal ; les lignes des salariés qui "
                      "ne sont pas dans le Tableau sont vidées. Vous vérifiez avant d'enregistrer.")
+        c_prof = next((c for c in sim.colonnes if c.modifiable and co.norm(c.titre).startswith("profil")), None)
+        profil_def = None
+        if c_prof is not None and c_prof.choix:
+            profil_def = st.segmented_control(
+                "Profil fiscal des nouveaux salariés", c_prof.choix, default=None, key="cotis_profil_def",
+                help="Sans profil fiscal, le Google Sheet ne calcule pas la ligne. Les salariés déjà présents "
+                     "gardent le leur.") or None
         if st.button(f"Remplir avec {nom} · {onglet}", icon=":material/move_down:",
                      type="primary", width="stretch", disabled=not sal_tab, key="cotis_btn_remplir") \
                 or ss.pop("cotis_remplir_suite", False):
-            r_c = co.remplissage(sim, sal_tab, periode_c[1] if periode_c else None)
+            r_c = co.remplissage(sim, sal_tab, periode_c[1] if periode_c else None, profil_def)
             if r_c.manque and not ss.get("cotis_remplir_essai"):
                 ss["cotis_vides"] += r_c.manque  # ajoute les lignes manquantes puis recommence
                 ss["cotis_remplir_suite"] = ss["cotis_remplir_essai"] = True
@@ -2218,7 +2225,8 @@ if page == "cotis":
             texte_c += f"{pluriel(len(info_c.mis_a_jour), 'salarié')} mis à jour"
         if info_c.nouveaux:
             texte_c += ("; " if info_c.mis_a_jour else "") + f"{len(info_c.nouveaux)} nouveau{'x' if len(info_c.nouveaux) > 1 else ''} " \
-                       f"(<b>profil fiscal à compléter</b> : {html.escape(', '.join(info_c.nouveaux[:8]))}" \
+                       + ("(" if profil_def else "(<b>profil fiscal à compléter</b> : ") \
+                       + f"{html.escape(', '.join(info_c.nouveaux[:8]))}" \
                        + ("…" if len(info_c.nouveaux) > 8 else "") + ")"
         if info_c.retires:
             texte_c += f"; lignes vidées : {html.escape(', '.join(info_c.retires[:6]))}"
@@ -2332,7 +2340,7 @@ if page == "cotis":
         st.rerun()
 
     modifs_c, refus_avant = co.changements(sim, nouvelles)
-    noms_col = {c.col: c.titre for c in sim.colonnes} | {p.col: p.libelle for p in sim.parametres}
+    noms_col = {c.col: c.titre for c in sim.colonnes}  # paramètres : libellé à part (libelles_p)
     libelles_p = {(p.ligne, p.col): p.libelle for p in sim.parametres}
     if refus_avant:
         st.warning("Ces cases contiennent une formule et ne peuvent pas être modifiées : " + ", ".join(refus_avant))

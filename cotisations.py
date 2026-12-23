@@ -310,7 +310,7 @@ class Cotisations:
 class Remplissage:
     valeurs: dict[tuple[int, int], Any]  # (ligne, col) -> valeur proposée (rien n'est écrit)
     manque: int  # lignes vides à ajouter pour placer tout le monde
-    nouveaux: list[str]  # salariés placés sur une ligne vide (profil fiscal à compléter)
+    nouveaux: list[str]  # salariés placés sur une ligne vide
     mis_a_jour: list[str]  # salariés déjà présents dont les heures/jours/acompte sont repris
     retires: list[str]  # anciennes lignes vidées (salariés absents du Tableau, exemples)
     colonnes: list[str]  # colonnes remplies
@@ -323,14 +323,17 @@ def _colonne(sim: Simulation, *debuts: str) -> Colonne | None:
     return None
 
 
-def remplissage(sim: Simulation, salaries: list[dict], mois: int | None = None) -> Remplissage:
+def remplissage(sim: Simulation, salaries: list[dict], mois: int | None = None,
+                profil: str | None = None) -> Remplissage:
     """Prépare la saisie de la simulation à partir des salariés du Tableau (nom, heures, jours, acompte).
     Un salarié déjà présent garde sa ligne (et son profil fiscal) ; les autres prennent les lignes vides ou
     celles des salariés qui ne sont plus dans le Tableau, qui sont vidées."""
     c_nom = sim.colonnes[0]
     cols = {"heures": _colonne(sim, "heures", "heure", "nb heures"), "jours": _colonne(sim, "jours", "nb jours"),
             "acompte": _colonne(sim, "acompte", "acomptes")}
+    source: dict[str, str] = {}  # « Brut / h » reste vide : le Google Sheet prend le taux horaire par défaut
     saisie = [c for c in sim.colonnes if c.modifiable]
+    c_profil = _colonne(sim, "profil fiscal", "profil")
     valeurs: dict[tuple[int, int], Any] = {}
     voulus = {norm(s["nom"]): s for s in salaries if not vide(s.get("nom"))}
     occupees: dict[int, str] = {}  # ligne -> nom normalisé
@@ -355,13 +358,15 @@ def remplissage(sim: Simulation, salaries: list[dict], mois: int | None = None) 
             for c in saisie:  # ligne reprise : on efface ce qui appartenait à l'ancien salarié
                 valeurs[(r, c.col)] = None
             valeurs[(r, c_nom.col)] = s["nom"]
+            if profil and c_profil is not None:
+                valeurs[(r, c_profil.col)] = profil
             nouveaux.append(s["nom"])
         else:
             manque += 1
             continue
         for cle_, c in cols.items():
             if c is not None:
-                v = s.get(cle_)
+                v = s.get(source.get(cle_, cle_))
                 valeurs[(r, c.col)] = None if vide(v) else float(v)
     for r in libres:  # lignes restantes d'anciens salariés : vidées
         if not vide(sim.cellule(r, c_nom.col).valeur):
