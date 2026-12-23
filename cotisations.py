@@ -303,3 +303,73 @@ class Cotisations:
                 "data": [{"range": f"{prefixe}{lettre(m.col)}{m.ligne}", "values": [[m.apres]]} for m in a_ecrire],
             })
         return len(a_ecrire), refus
+
+
+# ------------------------------------------------------------------ remplissage depuis le Tableau
+@dataclass
+class Remplissage:
+    valeurs: dict[tuple[int, int], Any]  # (ligne, col) -> valeur proposée (rien n'est écrit)
+    manque: int  # lignes vides à ajouter pour placer tout le monde
+    nouveaux: list[str]  # salariés placés sur une ligne vide (profil fiscal à compléter)
+    mis_a_jour: list[str]  # salariés déjà présents dont les heures/jours/acompte sont repris
+    retires: list[str]  # anciennes lignes vidées (salariés absents du Tableau, exemples)
+    colonnes: list[str]  # colonnes remplies
+
+
+def _colonne(sim: Simulation, *debuts: str) -> Colonne | None:
+    for c in sim.colonnes:
+        if c.modifiable and any(norm(c.titre) == d or norm(c.titre).startswith(d + " ") for d in debuts):
+            return c
+    return None
+
+
+def remplissage(sim: Simulation, salaries: list[dict], mois: int | None = None) -> Remplissage:
+    """Prépare la saisie de la simulation à partir des salariés du Tableau (nom, heures, jours, acompte).
+    Un salarié déjà présent garde sa ligne (et son profil fiscal) ; les autres prennent les lignes vides ou
+    celles des salariés qui ne sont plus dans le Tableau, qui sont vidées."""
+    c_nom = sim.colonnes[0]
+    cols = {"heures": _colonne(sim, "heures", "heure", "nb heures"), "jours": _colonne(sim, "jours", "nb jours"),
+            "acompte": _colonne(sim, "acompte", "acomptes")}
+    saisie = [c for c in sim.colonnes if c.modifiable]
+    valeurs: dict[tuple[int, int], Any] = {}
+    voulus = {norm(s["nom"]): s for s in salaries if not vide(s.get("nom"))}
+    occupees: dict[int, str] = {}  # ligne -> nom normalisé
+    libres: list[int] = []
+    for r in sim.lignes:
+        nom = sim.cellule(r, c_nom.col).valeur
+        if vide(nom):
+            libres.append(r)
+        elif norm(nom) in voulus and norm(nom) not in occupees.values():
+            occupees[r] = norm(nom)
+        else:
+            libres.append(r)  # salarié absent du Tableau, exemple : la ligne est réutilisée
+    retires = [str(sim.cellule(r, c_nom.col).valeur) for r in libres if not vide(sim.cellule(r, c_nom.col).valeur)]
+    ligne_de = {n: r for r, n in occupees.items()}
+    nouveaux, mis_a_jour, manque = [], [], 0
+    for n, s in voulus.items():
+        if n in ligne_de:
+            r = ligne_de[n]
+            mis_a_jour.append(s["nom"])
+        elif libres:
+            r = libres.pop(0)
+            for c in saisie:  # ligne reprise : on efface ce qui appartenait à l'ancien salarié
+                valeurs[(r, c.col)] = None
+            valeurs[(r, c_nom.col)] = s["nom"]
+            nouveaux.append(s["nom"])
+        else:
+            manque += 1
+            continue
+        for cle_, c in cols.items():
+            if c is not None:
+                v = s.get(cle_)
+                valeurs[(r, c.col)] = None if vide(v) else float(v)
+    for r in libres:  # lignes restantes d'anciens salariés : vidées
+        if not vide(sim.cellule(r, c_nom.col).valeur):
+            for c in saisie:
+                valeurs[(r, c.col)] = None
+    if mois:
+        for p in sim.parametres:
+            if p.modifiable and norm(p.libelle).startswith("mois de paie"):
+                valeurs[(p.ligne, p.col)] = mois
+    return Remplissage(valeurs, manque, nouveaux, mis_a_jour, retires,
+                       [c_nom.titre] + [c.titre for c in cols.values() if c is not None])

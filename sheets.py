@@ -455,6 +455,57 @@ class Classeur:
             nouveau.batch_update(data, value_input_option="USER_ENTERED")
         return Rapport(ecrites=len(data))
 
+    def nouvelle_entreprise(self, onglet: str, modele: str, nom: str) -> Rapport:
+        """Ajoute le tableau d'une nouvelle entreprise en bas de l'onglet `onglet` : copie du tableau
+        `modele` (titre, en-têtes, formules, mise en forme, ligne Total), renommé et vidé de sa saisie."""
+        nom = " ".join(str(nom or "").split())
+        if not nom:
+            return Rapport(conflits=["Donnez le nom de l'entreprise."])
+        ws = self._sh.worksheet(onglet)
+        valeurs = ws.get_all_values(value_render_option="UNFORMATTED_VALUE")
+        tables_o = analyser_onglet(onglet, valeurs, ws.get_all_values(value_render_option="FORMULA"))
+        if any(config.meme_entreprise(t.nom, nom) for t in tables_o):
+            return Rapport(conflits=[f"L'entreprise « {config.canonique(nom)} » existe déjà dans « {onglet} »."])
+        t = next((x for x in tables_o if x.titre == modele), tables_o[0] if tables_o else None)
+        if t is None:
+            return Rapport(conflits=[f"Aucun tableau à copier dans « {onglet} »."])
+        j_nom = t.col_index[config.COL_NOM]
+        j0, j_fin = max(0, j_nom - 2), max(t.col_index.values())
+        i_ent = t.ligne_entete - 1  # en-tête (base 0)
+
+        def texte(i, j):
+            return i < len(valeurs) and j < len(valeurs[i]) and not vide(valeurs[i][j])
+
+        i_titre = next((i for i in (i_ent - 1, i_ent - 2) if i >= 0 and any(texte(i, j) for j in range(j0, j_fin + 1))),
+                       i_ent)
+        j_titre = next((j for j in range(j0, j_fin + 1) if texte(i_titre, j)), j_nom) if i_titre < i_ent else None
+        i_fin = int(t.df["_ligne"].max()) - 1 if len(t.df) else i_ent
+        if i_fin + 1 < len(valeurs) and cle(valeurs[i_fin + 1][j_nom] if j_nom < len(valeurs[i_fin + 1]) else "") \
+                .startswith("total"):
+            i_fin += 1
+        hauteur = i_fin - i_titre + 1
+        dest = len(valeurs) + 2  # deux lignes vides sous ce qui existe
+        if dest + hauteur > ws.row_count:
+            ws.add_rows(dest + hauteur - ws.row_count + 5)
+        zone = {"startColumnIndex": j0, "endColumnIndex": j_fin + 1, "sheetId": ws.id}
+        self._sh.batch_update({"requests": [{"copyPaste": {
+            "source": {**zone, "startRowIndex": i_titre, "endRowIndex": i_fin + 1},
+            "destination": {**zone, "startRowIndex": dest, "endRowIndex": dest + hauteur},
+            "pasteType": "PASTE_NORMAL", "pasteOrientation": "NORMAL"}}]})
+        decal = dest - i_titre
+        data = []
+        if j_titre is not None:
+            data.append({"range": a1(dest + 1, j_titre + 1), "values": [[nom]]})
+        else:  # pas de ligne de titre dans le modèle : on l'écrit au-dessus de l'en-tête
+            data.append({"range": a1(dest, j_nom + 1), "values": [[nom]]})
+        for _, r in t.df.iterrows():
+            ligne = int(r["_ligne"])
+            for col in config.COLONNES_EDITABLES:
+                if col in t.col_index and not vide(r[col]) and (ligne, col) not in t.formules:
+                    data.append({"range": a1(ligne + decal, t.col_index[col] + 1), "values": [[""]]})
+        ws.batch_update(data, value_input_option="USER_ENTERED")
+        return Rapport(ecrites=len(data))
+
     def vider_ligne(self, titre: str, ligne: int, nom_attendu: str) -> Rapport:
         """'Supprime' un salarié : vide ses cellules de saisie (les formules restent)."""
         t = self.lire(titre)

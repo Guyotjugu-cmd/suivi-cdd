@@ -181,7 +181,7 @@ def empreinte(contenu: bytes) -> str:
 def _appel(url: str, jeton: str, donnees: dict, delai: int = 60) -> dict:
     if not url.startswith("https://script.google.com/"):
         raise ErreurDrive("Adresse du script Drive invalide (elle doit commencer par https://script.google.com/).")
-    if donnees.get("entreprise") and donnees.get("action") not in ("archives", "config"):
+    if donnees.get("entreprise") and donnees.get("action") not in ("archives", "config", "deplacer"):
         donnees = {**donnees, "entreprise": nom_pour_script(url, jeton, donnees["entreprise"])}
     try:
         r = requests.post(url, json={"jeton": jeton, **donnees}, timeout=delai)
@@ -241,6 +241,10 @@ def deposer(url: str, jeton: str, dossiers: list[str], nom: str, mime: str, cont
                                "donnees": base64.b64encode(contenu).decode(), "description": description,
                                "empreinte": empreinte(contenu),
                                "archive": chemin_archive(jour, entreprise) if jour and entreprise else []}, 120)
+
+
+MAJ_SCRIPT = ("Le script Google doit être mis à jour (nouvelle version de Code.gs à coller dans Apps Script, "
+              "puis Déployer → Gérer les déploiements → Nouvelle version).")
 
 
 def renommer(url: str, jeton: str, id_fichier: str, nouveau_nom: str) -> str:
@@ -337,6 +341,36 @@ def lister(url: str, jeton: str, maxi: int = 15) -> list[dict]:
 def dossiers(url: str, jeton: str, parent: str = "") -> dict:
     """Sous-dossiers de `parent` (vide = Mon Drive + dossiers partagés avec moi)."""
     return _appel(url, jeton, {"action": "dossiers", "parent": parent})
+
+
+def creer_dossier(url: str, jeton: str, parent: str, nom: str) -> dict:
+    """Crée le sous-dossier `nom` dans `parent` (vide = racine de Mon Drive) ; réutilisé s'il existe.
+    Renvoie {id, nom, existait}."""
+    nom = re.sub(r"\s+", " ", re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", str(nom or ""))).strip(" .")[:100]
+    if not nom:
+        raise ErreurDrive("Donnez un nom au dossier.")
+    try:
+        rep = _appel(url, jeton, {"action": "creerDossier", "parent": _id_valide(parent) if parent else "",
+                                  "nom": nom})
+    except ErreurDrive as err:
+        if "action inconnue" in str(err):
+            raise ErreurDrive(MAJ_SCRIPT) from err
+        raise
+    return {**rep.get("dossier", {}), "existait": bool(rep.get("existait"))}
+
+
+def deplacer(url: str, jeton: str, id_fichier: str, entreprise: str) -> dict:
+    """Déplace un document des archives vers l'entreprise `entreprise` (même classement)."""
+    entreprise = canonique(entreprise)
+    if not entreprise:
+        raise ErreurDrive("Choisissez l'entreprise de destination.")
+    try:
+        # nom du dossier d'archives (le bon nom), sans traduction vers l'ancien nom du script
+        return _appel(url, jeton, {"action": "deplacer", "id": _id_valide(id_fichier), "entreprise": entreprise})
+    except ErreurDrive as err:
+        if "action inconnue" in str(err):
+            raise ErreurDrive(MAJ_SCRIPT) from err
+        raise
 
 
 def choisir(url: str, jeton: str, entreprise: str, id_dossier: str) -> dict:

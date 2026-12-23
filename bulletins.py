@@ -53,6 +53,11 @@ def mois_de_onglet(onglet: str, annee: int | None = None) -> tuple[int, int] | N
                 return annee, i + 1
             auj = date.today()
             return (auj.year if i + 1 <= auj.month else auj.year - 1), i + 1
+    import difflib  # faute de frappe dans le nom de l'onglet (« BS Novemebre ») : mois le plus proche
+    for mot in t.split():
+        proche = difflib.get_close_matches(mot, _MOIS_PLATS, n=1, cutoff=0.8) if len(mot) >= 4 else []
+        if proche:
+            return mois_de_onglet(onglet.replace(mot, proche[0]) if mot in onglet else proche[0], annee)
     return None
 
 

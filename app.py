@@ -437,6 +437,45 @@ def montrer_rapport(rapport: sheets.Rapport) -> None:
         st.warning(msg)
 
 
+@st.dialog("Nouvelle entreprise")
+def fenetre_nouvelle_entreprise(tables_toutes: dict, onglets: list[str], courant: str) -> None:
+    st.write("Ajoute un tableau vide pour la nouvelle entreprise, en bas de l'onglet du mois, avec les mêmes "
+             "colonnes, formules et mise en forme qu'un tableau existant.")
+    nom_e = st.text_input("Nom de l'entreprise", placeholder="Ex. : SCEA Les Vignes", max_chars=60)
+    du_courant = [t.nom for t in tables_toutes.values() if t.onglet == courant]
+    modele = st.selectbox("Copier la présentation de", du_courant,
+                          help="Les colonnes et les formules de ce tableau sont reprises ; ses salariés ne le sont pas.")
+    mois_e = st.multiselect("Dans les mois", onglets, default=[courant],
+                            help="Les mois créés ensuite avec « Nouveau mois » contiendront aussi l'entreprise.")
+    nom_c = config.canonique(nom_e)
+    if nom_c and any(config.meme_entreprise(t.nom, nom_c) for t in tables_toutes.values() if t.onglet in mois_e):
+        st.warning(f"« {nom_c} » existe déjà dans un de ces mois : elle n'y sera pas ajoutée une deuxième fois.")
+    if st.button("Créer l'entreprise", icon=":material/add_business:", type="primary", width="stretch",
+                 disabled=not nom_c or not mois_e or modele is None):
+        faits, problemes = [], []
+        with st.spinner("Création dans le Google Sheet…"):
+            for o in mois_e:
+                modele_o = next((t for t in tables_toutes.values() if t.onglet == o and t.nom == modele),
+                                next((t for t in tables_toutes.values() if t.onglet == o), None))
+                if modele_o is None:
+                    problemes.append(f"{o} : aucun tableau à copier")
+                    continue
+                try:
+                    rapport = classeur.nouvelle_entreprise(o, modele_o.titre, nom_c)
+                except Exception as err:  # noqa: BLE001
+                    problemes.append(f"{o} : {err}")
+                    continue
+                (faits.append(o) if rapport.ok else problemes.extend(f"{o} : {c}" for c in rapport.conflits))
+        for p_ in problemes:
+            st.error(p_)
+        if faits:
+            st.session_state["version"] += 1
+            st.session_state["entreprise"] = nom_c
+            st.session_state["ent_ok"] = f"Entreprise « {nom_c} » ajoutée dans : {', '.join(faits)}."
+            if not problemes:
+                st.rerun()
+
+
 @st.dialog("Nouveau mois")
 def fenetre_nouveau_mois(onglets: list[str], courant: str) -> None:
     st.write("Duplique un mois existant (formules et mise en forme comprises), puis remet à zéro "
@@ -699,6 +738,25 @@ def renommer_vite(doc: dict, nouveau: str) -> None:
     lancer(ancien, travail, apres, texte_ok=f"« {ancien} » renommé en « {nom_aff} ».")
 
 
+def deplacer_vite(doc: dict, cible: str) -> None:
+    """Le document passe tout de suite dans l'autre entreprise ; le Drive le déplace en arrière-plan."""
+    m = _memoire_drive()
+    id_d, cible = doc.get("id", ""), C.canonique(cible)
+    cle_cible = _cle_drive("docs", cible)[1]
+    vu = {k: v for k, v in doc.items() if k not in ("entreprise", "en_cours")}
+    with m["verrou"]:
+        m["surcharges"][id_d] = None  # disparaît de l'entreprise actuelle
+
+    def apres(rep):
+        m["surcharges"].pop(id_d, None)
+        if rep is not None:
+            _modifier_docs(lambda e, fs: ([vu] + [f for f in fs if f.get("id") != id_d]) if e == cle_cible
+                           else [f for f in fs if f.get("id") != id_d])
+
+    lancer(doc.get("nom", ""), lambda: drive.deplacer(C.DRIVE_URL, C.DRIVE_JETON, id_d, cible), apres,
+           provisoire=(cible, {**vu, "id": ""}), texte_ok=f"« {doc.get('nom', '')} » déplacé vers {cible}.")
+
+
 def supprimer_vite(doc: dict) -> None:
     """Le document disparaît tout de suite de la liste ; il part à la corbeille du Drive en arrière-plan."""
     m = _memoire_drive()
@@ -758,10 +816,10 @@ PAGES = [
     ("entreprise", "Entreprise", ":material/domain:"),
     ("mois", "Mois", ":material/calendar_month:"),
     ("dash", "Tableau", ":material/dashboard:"),
+    ("cotis", "Cotisations", ":material/calculate:"),
     ("saisie", "Saisie", ":material/edit_note:"),
     ("docs", "Documents", ":material/upload_file:"),
     ("archives", "Archives", ":material/inventory_2:"),
-    ("cotis", "Cotisations", ":material/calculate:"),
     ("ia", "Assistant", ":material/smart_toy:"),
 ]
 if C.DRIVE_URL and C.DRIVE_JETON:
@@ -915,7 +973,12 @@ if page == "accueil":
 # --------------------------------------------------------------------------- entreprise
 if page == "entreprise":
     entete("Entreprise", onglet.upper())
-    st.caption("Choisissez l'entreprise à suivre. Chaque tableau du Google Sheet est traité séparément.")
+    if msg := ss.pop("ent_ok", None):
+        st.success(msg, icon=":material/check_circle:")
+    e1, e2 = st.columns([3, 1.3], vertical_alignment="center")
+    e1.caption("Choisissez l'entreprise à suivre. Chaque tableau du Google Sheet est traité séparément.")
+    if e2.button("Nouvelle entreprise", icon=":material/add_business:", width="stretch", key="btn_nouvelle_ent"):
+        fenetre_nouvelle_entreprise(tables, onglets, onglet)
     cols = st.columns(2)
     for i, t in enumerate(du_mois.values()):
         k = ind.kpis(t.df)
@@ -1033,6 +1096,26 @@ def fenetre_suppression(doc: dict) -> None:
         st.rerun()
 
 
+@st.dialog("Déplacer vers une autre entreprise")
+def fenetre_deplacer(doc: dict) -> None:
+    actuelle = doc.get("entreprise", "")
+    autres = [e for e in ss.get("archives_ents_liste", []) if not config.meme_entreprise(e, actuelle)]
+    st.markdown(f"**{html.escape(doc.get('nom', ''))}**")
+    st.caption(f"Actuellement dans les archives de {actuelle}. Il garde son classement "
+               + ("(Salariés › " + html.escape(str(doc.get('salarie', ''))) + ")" if doc.get("axe") == "salaries"
+                  else f"({doc.get('annee', '')} › {str(doc.get('mois', '')).split(' - ')[-1]})")
+               + ". Seule la copie de vos archives est déplacée : le dossier partagé n'est pas touché.")
+    cible = st.selectbox("Vers l'entreprise", autres, index=None, placeholder="Choisissez…",
+                         accept_new_options=True, key="deplacer_cible")
+    c1, c2 = st.columns(2)
+    if c1.button("Annuler", width="stretch", key="dep_annuler"):
+        st.rerun()
+    if c2.button("Déplacer", type="primary", icon=":material/drive_file_move:", width="stretch", key="dep_ok",
+                 disabled=not (cible or "").strip() or config.meme_entreprise(cible or "", actuelle)):
+        deplacer_vite(doc, cible)
+        st.rerun()
+
+
 @st.dialog("Renommer le document")
 def fenetre_renommer(doc: dict) -> None:
     ancien = doc.get("nom", "")
@@ -1057,10 +1140,13 @@ def fenetre_renommer(doc: dict) -> None:
 def carte_document(d: dict, cle_: str, detail: str) -> None:
     if d.get("en_cours"):
         detail = "⏳ Envoi en cours · " + detail
-    if d.get("archive") and d.get("id"):  # documents des archives : renommables
-        l1, l4, l2, l3 = st.columns([11, 1.3, 1.3, 1.3], vertical_alignment="center")
+    if d.get("archive") and d.get("id"):  # documents des archives : renommables et déplaçables
+        l1, l4, l5, l2, l3 = st.columns([11, 1.3, 1.3, 1.3, 1.3], vertical_alignment="center")
         if l4.button("", icon=":material/edit:", key=f"ren_{cle_}", help="Renommer ce document", width="stretch"):
             fenetre_renommer(d)
+        if d.get("entreprise") and l5.button("", icon=":material/drive_file_move:", key=f"dep_{cle_}",
+                                             help="Déplacer vers une autre entreprise", width="stretch"):
+            fenetre_deplacer(d)
     else:
         l1, l2, l3 = st.columns([11, 1.3, 1.3], vertical_alignment="center")
     l1.markdown(
@@ -1182,14 +1268,19 @@ if page == "docs":
         @st.dialog("Choisir le dossier Drive", width="large")
         def fenetre_dossier(entreprise: str) -> None:
             pile = ss.setdefault("pile_dossiers", [])
+            parent = pile[-1]["id"] if pile else ""
+            memo_d = ss.setdefault("cache_dossiers", {})  # navigation instantanée dans les dossiers déjà vus
             try:
-                rep = drive.dossiers(C.DRIVE_URL, C.DRIVE_JETON, pile[-1]["id"] if pile else "")
+                if parent not in memo_d:
+                    with st.spinner("Lecture des dossiers…"):
+                        memo_d[parent] = drive.dossiers(C.DRIVE_URL, C.DRIVE_JETON, parent)
+                rep = memo_d[parent]
             except drive.ErreurDrive as err:
                 st.error(str(err))
                 return
-            st.caption(f"Dossier où ranger les documents de « {entreprise} ». Aucun dossier n'y sera créé : chaque "
-                       "document va dans le sous-dossier de son mois s'il existe (ex. « Décembre »), sinon dans ce "
-                       "dossier.")
+            st.caption(f"Dossier où ranger les documents de « {entreprise} ». Chaque document va dans le "
+                       "sous-dossier de son mois s'il existe (ex. « Décembre »), sinon dans ce dossier. Il vous en "
+                       "manque un ? Créez-le avec « Nouveau dossier ici ».")
             st.markdown("**" + " › ".join(["Drive"] + [html.escape(p["nom"]) for p in pile]) + "**")
             haut = st.columns(2)
             if pile:
@@ -1205,6 +1296,26 @@ if page == "docs":
                         return
                     ss.pop("pile_dossiers", None)
                     st.rerun()
+            with st.popover("Nouveau dossier ici", icon=":material/create_new_folder:", width="stretch",
+                            key=f"pop_dossier_{parent or 'racine'}"):
+                st.caption("Créé dans « " + (pile[-1]["nom"] if pile else "Mon Drive") + " ». Ex. : « Décembre », "
+                           "« 2027 », « Factures RCN ».")
+                nom_dos = st.text_input("Nom du dossier", max_chars=100, key=f"nouveau_dossier_{parent}")
+                if st.button("Créer le dossier", icon=":material/add:", type="primary", width="stretch",
+                             disabled=not (nom_dos or "").strip(), key=f"creer_dossier_{parent}"):
+                    try:
+                        cree = drive.creer_dossier(C.DRIVE_URL, C.DRIVE_JETON, parent, nom_dos)
+                    except drive.ErreurDrive as err:
+                        st.error(str(err))
+                    else:
+                        memo_d.pop(parent, None)  # la liste de ce dossier sera relue
+                        ss["pile_dossiers"].append({"id": cree["id"], "nom": cree["nom"]})  # on entre dedans
+                        ss["dossier_cree"] = (f"Le dossier « {cree['nom']} » existait déjà : vous êtes dedans."
+                                              if cree.get("existait") else f"Dossier « {cree['nom']} » créé.")
+                        st.rerun(scope="fragment")  # la fenêtre reste ouverte
+            if msg_d := ss.pop("dossier_cree", None):
+                st.success(msg_d + " Touchez « Utiliser ce dossier » pour y ranger les documents.",
+                           icon=":material/create_new_folder:")
             sous = rep.get("sous", [])
             if not sous:
                 st.caption("Aucun sous-dossier ici.")
@@ -1253,6 +1364,7 @@ if page == "docs":
                 + "</p>", unsafe_allow_html=True)
             if d2.button("Changer de dossier", icon=":material/drive_folder_upload:", width="stretch"):
                 ss["pile_dossiers"] = []
+                ss.pop("cache_dossiers", None)
                 fenetre_dossier(str(ent))
             mode = st.segmented_control("Comment ajouter le document ?", ["Fichier", "Scanner"], default="Fichier",
                                         key="mode_depot", format_func=lambda m: {"Fichier": "📎 Fichier",
@@ -1471,8 +1583,10 @@ if page == "archives":
             docs_val = {"fichiers": [], "salaries": []}
         tous_docs = [dict(d) for d in docs_val.get("fichiers", [])]  # copies : la mémoire est partagée
         cache = {ent_a: {**docs_val, "fichiers": tous_docs}}
+        ss["archives_ents_liste"] = ents
         for d in tous_docs:
             d["archive"] = True
+            d["entreprise"] = ent_a
             d["genre"] = (d.get("description") or "").split(" · ")[0].split("\n")[0] or "Autre"
             if d.get("axe", "factures") == "factures":
                 d["annee"], d["mois"] = drive.classement(d)
@@ -2061,14 +2175,68 @@ if page == "cotis":
         st.stop()
 
     entete("Cotisation salariale", sim.titre or AUJOURDHUI)
+    barre_contexte()
     st.caption("Page « Simulation » du Google Sheet des cotisations. Vous pouvez saisir uniquement les cases "
                "sans formule ; les résultats sont recalculés par le Google Sheet après l'enregistrement. "
                "Rien n'est écrit avant « Enregistrer ».")
+
+    # ---- Remplissage depuis l'onglet Tableau (entreprise et mois choisis ci-dessus)
+    def salaries_du_tableau() -> list[dict]:
+        df_s = table.salaries
+        def nombre(ligne, col):
+            v = pd.to_numeric(ligne.get(col), errors="coerce") if col in df_s.columns else None
+            return None if v is None or pd.isna(v) else float(v)
+        return [{"nom": " ".join(str(l[C.COL_NOM]).split()), "heures": nombre(l, C.COL_HEURES),
+                 "jours": nombre(l, C.COL_JOURS), "acompte": nombre(l, C.COL_ACP)}
+                for _, l in df_s.iterrows() if str(l[C.COL_NOM]).strip()]
+
+    periode_c = bu.mois_de_onglet(onglet)
+    sal_tab = salaries_du_tableau()
+    with st.container(border=True, key="cotis_remplir"):
+        st.markdown(f"**Remplir avec le Tableau** · {html.escape(nom)} · {html.escape(onglet)}")
+        st.caption(f"{pluriel(len(sal_tab), 'salarié')} : nom, heures, jours et acompte"
+                   + (f", et le mois de paie ({bu.libelle(periode_c)})" if periode_c else "")
+                   + ". Un salarié déjà présent garde sa ligne et son profil fiscal ; les lignes des salariés qui "
+                     "ne sont pas dans le Tableau sont vidées. Vous vérifiez avant d'enregistrer.")
+        if st.button(f"Remplir avec {nom} · {onglet}", icon=":material/move_down:",
+                     type="primary", width="stretch", disabled=not sal_tab, key="cotis_btn_remplir") \
+                or ss.pop("cotis_remplir_suite", False):
+            r_c = co.remplissage(sim, sal_tab, periode_c[1] if periode_c else None)
+            if r_c.manque and not ss.get("cotis_remplir_essai"):
+                ss["cotis_vides"] += r_c.manque  # ajoute les lignes manquantes puis recommence
+                ss["cotis_remplir_suite"] = ss["cotis_remplir_essai"] = True
+                st.rerun()
+            ss.pop("cotis_remplir_essai", None)
+            ss["cotis_prefill"] = r_c.valeurs
+            ss["cotis_pf_n"] = ss.get("cotis_pf_n", 0) + 1
+            ss["cotis_prefill_info"] = (r_c, nom, onglet)
+            st.rerun()
+    if ss.get("cotis_prefill_info"):
+        info_c, nom_pf, onglet_pf = ss["cotis_prefill_info"]
+        texte_c = f"Rempli avec {html.escape(nom_pf)} · {html.escape(onglet_pf)} : "
+        if info_c.mis_a_jour:
+            texte_c += f"{pluriel(len(info_c.mis_a_jour), 'salarié')} mis à jour"
+        if info_c.nouveaux:
+            texte_c += ("; " if info_c.mis_a_jour else "") + f"{len(info_c.nouveaux)} nouveau{'x' if len(info_c.nouveaux) > 1 else ''} " \
+                       f"(<b>profil fiscal à compléter</b> : {html.escape(', '.join(info_c.nouveaux[:8]))}" \
+                       + ("…" if len(info_c.nouveaux) > 8 else "") + ")"
+        if info_c.retires:
+            texte_c += f"; lignes vidées : {html.escape(', '.join(info_c.retires[:6]))}"
+        if info_c.manque:
+            texte_c += f"; <b>{info_c.manque} salarié(s) sans ligne disponible</b>"
+        noms_vus = [co.norm(x["nom"]) for x in sal_tab]
+        if nom_pf == nom and onglet_pf == onglet and len(set(noms_vus)) < len(noms_vus):
+            doubles = sorted({x["nom"] for x in sal_tab if noms_vus.count(co.norm(x["nom"])) > 1})
+            texte_c += f"; en double dans le Tableau (repris une seule fois) : {html.escape(', '.join(doubles))}"
+        st.markdown(f'<div class="carte-info info"><span class="tag-carte">À VÉRIFIER PUIS ENREGISTRER</span>'
+                    f"<p>{texte_c}. Les changements sont listés plus bas : rien n'est écrit avant "
+                    "« Enregistrer ».</p></div>", unsafe_allow_html=True)
     if msg := ss.pop("cotis_ok", None):
         st.success(msg, icon=":material/check_circle:")
     if refus_c := ss.pop("cotis_refus", None):
         st.warning("Ces cases contiennent une formule et n'ont pas été modifiées : " + ", ".join(refus_c))
-    v_c = ss["cotis_version"]
+    v_c = f'{ss["cotis_version"]}_{ss.get("cotis_pf_n", 0)}'
+    prefill = ss.get("cotis_prefill", {})
     nouvelles: dict[tuple[int, int], object] = {}
 
     if sim.parametres:
@@ -2076,7 +2244,7 @@ if page == "cotis":
         cols_p = st.columns(min(3, len(sim.parametres)))
         for i, p in enumerate(sim.parametres):
             with cols_p[i % len(cols_p)]:
-                val = p.cellule.valeur
+                val = prefill.get((p.ligne, p.col), p.cellule.valeur)
                 if not p.modifiable:
                     st.metric(p.libelle, p.cellule.affiche or "—", border=True,
                               help=(p.note + " " if p.note else "") + "Calculé par le Google Sheet (formule).")
@@ -2124,8 +2292,13 @@ if page == "cotis":
             return float(cel.valeur) if isinstance(cel.valeur, (int, float)) else None
         return "" if co.vide(cel.valeur) else str(cel.valeur)
 
+    def cellule_vue(r: int, c: co.Colonne) -> co.Cellule:
+        if c.modifiable and (r, c.col) in prefill:  # proposé par « Remplir avec le Tableau »
+            return co.Cellule(valeur=prefill[(r, c.col)])
+        return sim.cellule(r, c.col)
+
     tableau = pd.DataFrame(
-        [{titres_uniques[c.col]: valeur_affichee(c, sim.cellule(r, c.col)) for c in vues} for r in sim.lignes]
+        [{titres_uniques[c.col]: valeur_affichee(c, cellule_vue(r, c)) for c in vues} for r in sim.lignes]
     )
     for c in vues:  # colonnes de nombres vides : type numérique, sinon la saisie serait refusée
         if c.modifiable and c.genre == "nombre":
@@ -2148,6 +2321,8 @@ if page == "cotis":
     edite_c = st.data_editor(tableau, key=f"cotis_tab_{v_c}_{ss['cotis_vides']}_{'|'.join(choisis)}",
                              hide_index=True, num_rows="fixed", width="stretch", column_config=config_c,
                              disabled=[titres_uniques[c.col] for c in vues if not c.modifiable])
+    for (r, col), v in prefill.items():  # cases remplies dans des colonnes masquées
+        nouvelles.setdefault((r, col), v)
     for i, r in enumerate(sim.lignes):
         for c in vues:
             if c.modifiable:
@@ -2186,13 +2361,19 @@ if page == "cotis":
                     if refus_c:
                         ss["cotis_refus"] = refus_c
                     ss["cotis_version"] += 1
+                    for k in ("cotis_prefill", "cotis_prefill_info"):
+                        ss.pop(k, None)
                     st.rerun()
             if b2.button("Annuler les modifications", width="stretch", key="cotis_annuler"):
                 ss["cotis_version"] += 1
+                for k in ("cotis_prefill", "cotis_prefill_info"):
+                    ss.pop(k, None)
                 st.rerun()
     a1c, a2c = st.columns(2)
     if a1c.button("Actualiser", icon=":material/refresh:", width="stretch", key="cotis_actu"):
         ss["cotis_version"] += 1
+        for k in ("cotis_prefill", "cotis_prefill_info"):
+            ss.pop(k, None)
         st.rerun()
     a2c.link_button("Ouvrir le Google Sheet", get_cotisations(C.COTISATIONS_SHEET).url,
                     icon=":material/open_in_new:", width="stretch")
