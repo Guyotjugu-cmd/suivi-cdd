@@ -26,6 +26,7 @@ import logos
 import coins as coins_ui
 import bulletins as bu
 import cotisations as co
+import dossier as dc
 import scan
 import sheets
 
@@ -161,6 +162,7 @@ st.markdown(
         .st-key-nav [data-testid="stColumn"]:has(.st-key-nav_entreprise),
         .st-key-nav [data-testid="stColumn"]:has(.st-key-nav_mois),
         .st-key-nav [data-testid="stColumn"]:has(.st-key-nav_cotis),
+        .st-key-nav [data-testid="stColumn"]:has(.st-key-nav_dossier),
         .st-key-nav [data-testid="stColumn"]:has(.st-key-nav_ia) { display: none !important; }
         .st-key-nav [data-testid="stColumn"]:has(.st-key-nav_plus) { display: flex !important; }
         .st-key-nav [data-testid="stHorizontalBlock"] { gap: 2px !important; }
@@ -820,12 +822,13 @@ PAGES = [
     ("saisie", "Saisie", ":material/edit_note:"),
     ("docs", "Documents", ":material/upload_file:"),
     ("archives", "Archives", ":material/inventory_2:"),
+    ("dossier", "Dossier", ":material/folder_managed:"),
     ("ia", "Assistant", ":material/smart_toy:"),
 ]
 if C.DRIVE_URL and C.DRIVE_JETON:
     precharger_drive(ss.get(f"archive_ent_{nom}") or nom)  # l'onglet Archives s'ouvrira sans attendre
 # Sur téléphone, la barre du bas garde 5 onglets ; les autres passent dans « Plus » (voir le CSS mobile).
-PAGES_PLUS = ["entreprise", "mois", "cotis", "ia"]
+PAGES_PLUS = ["entreprise", "mois", "cotis", "dossier", "ia"]
 with st.container(key="nav"):
     colonnes_nav = st.columns(len(PAGES) + 1, gap=None)
     for col, (p, libelle, icone) in zip(colonnes_nav, PAGES):
@@ -1860,6 +1863,240 @@ if page == "archives":
                         if not recherche or recherche.casefold() in salarie.casefold():
                             carte_salarie(k, salarie)
 
+
+
+# --------------------------------------------------------------------------- dossier comptable
+@st.cache_data(ttl=300, show_spinner="Lecture du dossier comptable…")
+def get_dossier(_classeur: sheets.Classeur, version: int) -> tuple[dict, dict]:
+    reg = dc.Registre(_classeur.tableur)
+    return reg.fiches(), reg.factures()
+
+
+def euros(v: float) -> str:
+    return f"{v:,.2f} €".replace(",", " ").replace(".", ",")
+
+
+if page == "dossier":
+    entete("Dossier comptable", AUJOURDHUI)
+    barre_contexte()
+    if msg := ss.pop("dossier_ok", None):
+        st.success(msg, icon=":material/check_circle:")
+    ss.setdefault("dossier_version", 0)
+    v_d = ss["dossier_version"]
+    try:
+        fiches_d, saisies_d = get_dossier(classeur, v_d)
+    except Exception as err:  # noqa: BLE001
+        st.error(f"Lecture du dossier comptable impossible : {err}")
+        st.stop()
+    fiche_d = dc.fiche_de(fiches_d, nom)
+    registre = dc.Registre(classeur.tableur)
+    partie = st.segmented_control(
+        "Partie", ["factures", "fiche", "envoi"], default="factures", key="dossier_partie",
+        format_func={"factures": "🧾 Factures du mois", "fiche": "🏢 Fiche entreprise",
+                     "envoi": "📦 Contrôle et envoi"}.get) or "factures"
+
+    if partie == "fiche":
+        remplis = sum(1 for c in dc.CHAMPS_UTILES if fiche_d[c])
+        st.caption(f"Tout est facultatif : laissez vide ce que vous ne connaissez pas encore, vous le compléterez plus "
+                   f"tard. {remplis} information(s) principale(s) sur {len(dc.CHAMPS_UTILES)} renseignée(s).")
+        with st.form(f"fiche_{nom}_{v_d}"):
+            def champ(col, c: str, **kw) -> str:
+                return col.text_input(c, fiche_d[c], key=f"fi_{c}_{nom}_{v_d}", **kw)
+
+            saisie_f: dict[str, str] = {}
+            section("Entreprise")
+            g, d_ = st.columns(2)
+            saisie_f["Forme juridique"] = champ(g, "Forme juridique", placeholder="SASU, SARL, EARL…")
+            saisie_f["SIRET"] = champ(d_, "SIRET", placeholder="14 chiffres")
+            saisie_f["N° TVA"] = champ(g, "N° TVA", placeholder="FR…")
+            regimes = [""] + dc.REGIMES_TVA + ([fiche_d["Régime de TVA"]] if fiche_d["Régime de TVA"]
+                                              and fiche_d["Régime de TVA"] not in dc.REGIMES_TVA else [])
+            saisie_f["Régime de TVA"] = d_.selectbox(
+                "Régime de TVA", regimes, index=regimes.index(fiche_d["Régime de TVA"]),
+                format_func=lambda x: x or "Je ne sais pas encore", key=f"fi_regime_{nom}_{v_d}")
+            saisie_f["Date de clôture"] = champ(g, "Date de clôture", placeholder="31/12")
+            saisie_f["Adresse"] = champ(d_, "Adresse")
+            section("Contacts")
+            g, d_ = st.columns(2)
+            saisie_f["Dirigeant"] = champ(g, "Dirigeant")
+            saisie_f["Téléphone"] = champ(d_, "Téléphone")
+            saisie_f["E-mail"] = champ(g, "E-mail")
+            saisie_f["Expert-comptable"] = champ(d_, "Expert-comptable", placeholder="Nom du cabinet")
+            saisie_f["E-mail expert-comptable"] = champ(g, "E-mail expert-comptable")
+            saisie_f["Logiciel comptable"] = champ(d_, "Logiciel comptable", placeholder="Celui du cabinet")
+            section("Pièces attendues chaque mois")
+            saisie_f["Pièces attendues"] = st.text_area(
+                "Une pièce par ligne", fiche_d["Pièces attendues"], key=f"fi_pieces_{nom}_{v_d}",
+                placeholder="Orange\nAvia\nRelevé bancaire",
+                help="Écrivez le nom tel qu'il apparaît dans vos documents. L'application vous dira chaque mois "
+                     "ce qui n'est pas arrivé.")
+            saisie_f["Notes"] = st.text_area("Notes", fiche_d["Notes"], key=f"fi_notes_{nom}_{v_d}")
+            ok_f = st.form_submit_button("Enregistrer la fiche", type="primary", icon=":material/save:",
+                                         width="stretch")
+        if ok_f:
+            saisie_f = {k: v.strip() for k, v in saisie_f.items()}
+            saisie_f["SIRET"] = "".join(saisie_f["SIRET"].split())
+            try:
+                with st.spinner("Enregistrement…"):
+                    registre.enregistrer_fiche(nom, saisie_f)
+            except Exception as err:  # noqa: BLE001
+                st.error(f"Enregistrement impossible : {err}")
+            else:
+                ss["dossier_version"] += 1
+                ss["dossier_ok"] = f"Fiche de {nom} enregistrée."
+                st.rerun()
+        if doute := dc.siret_douteux(fiche_d["SIRET"]):
+            st.warning(f"{doute} Vérifiez-le sur un document officiel.")
+
+    elif not (C.DRIVE_URL and C.DRIVE_JETON):
+        drive_non_relie()
+    else:
+        try:
+            with st.spinner("Lecture des archives…"):
+                docs_d = [d for d in lu_vite("docs", nom).get("fichiers", [])
+                          if d.get("axe", "factures") == "factures"]
+        except drive.ErreurDrive as err:
+            st.error(str(err))
+            st.stop()
+        en_envoi = sum(1 for d in docs_d if not d.get("id"))
+        toutes = [(d, dc.facture(d, saisies_d.get(d["id"]))) for d in docs_d if d.get("id")]
+        periodes_d = {dc.periode(d, f) for d, f in toutes} - {None}
+        per_onglet = bu.mois_de_onglet(onglet)
+        choix_p = sorted(periodes_d | set(bu.periodes_recentes(12)) | ({per_onglet} if per_onglet else set()),
+                         reverse=True)
+        defaut_p = per_onglet or choix_p[0]
+        per = st.selectbox("Mois du dossier", choix_p, index=choix_p.index(defaut_p), format_func=bu.libelle,
+                           key=f"dossier_mois_{nom}_{onglet}")
+        fact = sorted((f for d, f in toutes if dc.periode(d, f) == per),
+                      key=lambda f: (f["Date"] or date.max, f["Tiers"].casefold()))
+        sans_mois = sum(1 for d, f in toutes if dc.periode(d, f) is None)
+        if en_envoi:
+            st.caption(f"⏳ {pluriel(en_envoi, 'document')} en cours d'envoi : à compléter dans un instant.")
+        if sans_mois:
+            st.warning(f"{pluriel(sans_mois, 'document')} sans date dans les archives : ajoutez la date dans le nom "
+                       "(onglet Archives, bouton Renommer) pour les retrouver ici.")
+
+        if partie == "factures":
+            achats, ventes = dc.totaux(fact, "Achat"), dc.totaux(fact, "Vente")
+            k = st.columns(4)
+            k[0].metric("Factures", len(fact))
+            k[1].metric("À compléter", sum(1 for f in fact if dc.manque(f) or dc.ecart(f)))
+            k[2].metric("Achats TTC", euros(achats["TTC"]))
+            k[3].metric("Ventes TTC", euros(ventes["TTC"]))
+            if not fact:
+                st.info(f"Aucune facture de {nom} pour {bu.libelle(per)}. Celles envoyées depuis l'onglet Documents "
+                        "apparaîtront ici toutes seules.", icon=":material/receipt_long:")
+            else:
+                st.caption("Le fournisseur, la date et le TTC sont proposés d'après le nom du document : vérifiez-les. "
+                           "Avec deux montants, le troisième se calcule à l'enregistrement. "
+                           "Touchez deux fois une case pour écrire ; Vente et Payée se cochent d'un seul toucher.")
+                tab_f = pd.DataFrame([{
+                    "Voir": f["Url"] or None, "Tiers": f["Tiers"], "Date": f["Date"], "TTC": f["TTC"], "TVA": f["TVA"],
+                    "HT": f["HT"], "Vente": f["Sens"] == "Vente", "Payée": f["Payée"], "État": dc.etat(f),
+                    "N° facture": f["N° facture"], "Notes": f["Notes"]} for f in fact])
+                tab_f["Date"] = pd.to_datetime(tab_f["Date"])
+                tab_f["Payée"] = tab_f["Payée"].astype("boolean")
+                for m_ in dc.MONTANTS:
+                    tab_f[m_] = pd.to_numeric(tab_f[m_], errors="coerce").astype(float)
+                num_eur = {m_: st.column_config.NumberColumn(m_, format="%.2f €", step=0.01) for m_ in dc.MONTANTS}
+                edite_f = st.data_editor(
+                    tab_f, hide_index=True, num_rows="fixed", width="stretch",
+                    key=f"fact_{nom}_{per}_{v_d}_{hashlib.sha1('|'.join(f['Id'] for f in fact).encode()).hexdigest()[:10]}",
+                    disabled=["Voir", "État"],
+                    column_config={
+                        "Voir": st.column_config.LinkColumn("Voir", display_text="Ouvrir", width="small"),
+                        "Tiers": st.column_config.TextColumn("Fournisseur / client", width="medium"),
+                        "Date": st.column_config.DateColumn("Date", format="DD/MM/YYYY"), **num_eur,
+                        "Vente": st.column_config.CheckboxColumn(
+                            "Vente", help="Coché = facture faite à un client. Décoché = achat."),
+                        "Payée": st.column_config.CheckboxColumn(
+                            "Payée", help="Vide = pas renseigné. Un toucher : payée. Un autre : pas payée."),
+                        "État": st.column_config.TextColumn("État", help="Mis à jour après l'enregistrement")})
+                a_ecrire = []
+                for i, f in enumerate(fact):
+                    r_ = edite_f.iloc[i]
+                    neuf = {**f, "Tiers": dc.texte(r_["Tiers"]), "Date": dc.en_date(r_["Date"]),
+                            **{m_: dc.nombre(r_[m_]) for m_ in dc.MONTANTS},
+                            "Sens": "Vente" if bool(r_["Vente"]) else "Achat",
+                            "Payée": None if pd.isna(r_["Payée"]) else bool(r_["Payée"]),
+                            "N° facture": dc.texte(r_["N° facture"]), "Notes": dc.texte(r_["Notes"])}
+                    if neuf != f:
+                        a_ecrire.append(dc.ligne_a_enregistrer(nom, neuf))
+                if st.button(f"Enregistrer {pluriel(len(a_ecrire), 'facture')}" if a_ecrire
+                             else "Aucune modification à enregistrer", type="primary", icon=":material/save:",
+                             width="stretch", disabled=not a_ecrire, key="fact_enr"):
+                    try:
+                        with st.spinner("Enregistrement…"):
+                            registre.enregistrer_factures(a_ecrire)
+                    except Exception as err:  # noqa: BLE001
+                        st.error(f"Enregistrement impossible : {err}")
+                    else:
+                        ss["dossier_version"] += 1
+                        ss["dossier_ok"] = f"Enregistré : {pluriel(len(a_ecrire), 'facture')}."
+                        st.rerun()
+
+        else:
+            attendues = dc.pieces(fiche_d["Pièces attendues"])
+            manquantes_d = dc.pieces_manquantes(attendues, fact)
+            incompletes = [f for f in fact if dc.manque(f) or dc.ecart(f)]
+            doubles = dc.doublons(fact)
+
+            def carte(genre: str, tag: str, texte_: str) -> None:
+                st.markdown(f'<div class="carte-info {genre}"><span class="tag-carte">{html.escape(tag)}</span>'
+                            f'<p>{html.escape(texte_)}</p></div>', unsafe_allow_html=True)
+
+            section(f"Contrôle · {bu.libelle(per)}")
+            if not attendues:
+                carte("info", "PIÈCES ATTENDUES", "Pas encore de liste. Ajoutez-la dans la fiche entreprise quand vous la "
+                      "connaîtrez : l'application vous dira alors ce qui manque chaque mois.")
+            elif manquantes_d:
+                carte("warning", "PIÈCES MANQUANTES", ", ".join(manquantes_d))
+            else:
+                carte("ok", "PIÈCES ATTENDUES ✓", f"Les {len(attendues)} pièces attendues sont arrivées.")
+            if not fact:
+                carte("info", "FACTURES", "Aucune facture pour ce mois.")
+            elif incompletes:
+                carte("warning", "FACTURES À COMPLÉTER",
+                      f"{len(incompletes)} sur {len(fact)} : " + ", ".join(f["Tiers"] or f["Document"]
+                                                                          for f in incompletes[:8])
+                      + ("…" if len(incompletes) > 8 else ""))
+            else:
+                carte("ok", "FACTURES ✓", f"{pluriel(len(fact), 'facture')} avec toutes leurs informations.")
+            if doubles:
+                carte("warning", "DOUBLON POSSIBLE", ", ".join(doubles))
+            if manquantes_d:
+                section("Message de relance")
+                st.caption("Touchez l'icône de copie en haut à droite, puis collez-le dans un e-mail ou un SMS.")
+                st.code(dc.message_relance(nom, bu.libelle(per), manquantes_d), language=None, wrap_lines=True)
+
+            section("Dossier pour l'expert-comptable")
+            st.caption("Un fichier ZIP avec un récapitulatif Excel (achats, ventes, points à vérifier, fiche de "
+                       "l'entreprise) et les factures rangées dans Achats et Ventes. Les documents des salariés n'y sont "
+                       "pas. Vous pouvez le préparer même s'il est incomplet.")
+            cle_dz = hashlib.sha256(repr((nom, per, v_d, sorted(fiche_d.items()), fact)).encode()).hexdigest()
+            pret_d = ss.get("dossier_zip")
+            if pret_d and pret_d[0] == cle_dz:
+                st.download_button("Enregistrer le dossier (ZIP)", pret_d[1], file_name=pret_d[2],
+                                   mime="application/zip", type="primary", icon=":material/download:",
+                                   width="stretch")
+            elif st.button("Préparer le dossier", type="primary", icon=":material/folder_zip:", width="stretch",
+                           disabled=not fact or len(fact) > 120, key="dossier_prep"):
+                def lire_piece(f):
+                    nom_l, _, contenu_l = drive.lire(C.DRIVE_URL, C.DRIVE_JETON, f["Id"])
+                    return dc.chemin_zip(f, nom_l or f["Document"]), contenu_l
+                try:
+                    with st.spinner(f"Préparation de {pluriel(len(fact), 'document')}…"):
+                        with ThreadPoolExecutor(4) as pool:
+                            pieces_z = list(pool.map(lire_piece, fact))
+                        excel = dc.classeur_excel(nom, bu.libelle(per), fiche_d, fact, manquantes_d)
+                except drive.ErreurDrive as err:
+                    st.error(f"Dossier non préparé, un document n'a pas pu être lu : {err}")
+                else:
+                    ss["dossier_zip"] = (cle_dz, bu.zip_de([("Récapitulatif.xlsx", excel)] + pieces_z),
+                                         f"Dossier {drive.propre(nom, 40)} {per[0]}-{per[1]:02d}.zip")
+                    st.rerun()
+            if len(fact) > 120:
+                st.warning("Plus de 120 documents ce mois-ci : le dossier est trop gros pour être préparé en une fois.")
 
 if page in ("dash", "saisie", "ia"):
     bandeau(nom, onglet, pluriel(len(table.salaries), "salarié"))

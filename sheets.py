@@ -338,7 +338,8 @@ class Classeur:
     def tables(self) -> dict[str, Table]:
         """Tous les tableaux de salariés de tous les onglets, par identifiant « onglet › nom »."""
         out: dict[str, Table] = {}
-        titres = [ws.title for ws in self._sh.worksheets()]
+        feuilles = [ws for ws in self._sh.worksheets() if not ws.title.startswith(config.PREFIXE_ONGLETS_APP)]
+        titres = [ws.title for ws in feuilles]
         if not titres:
             return out
         # Deux requêtes pour tout le classeur (valeurs + formules) au lieu de deux par onglet.
@@ -360,7 +361,7 @@ class Classeur:
             if len(valeurs) != len(titres) or len(formules) != len(titres):
                 raise ValueError("réponse incomplète")
         except Exception:  # noqa: BLE001 - repli sûr : lecture onglet par onglet
-            for ws in self._sh.worksheets():
+            for ws in feuilles:
                 for t in lire_feuille(ws):
                     out[t.titre] = t
             return out
@@ -428,6 +429,10 @@ class Classeur:
             if col in config.COLONNES_EDITABLES and col in idx.columns and not vide(v)
         ]
         return ligne, self.ecrire(titre, modifs)
+
+    @property
+    def tableur(self):
+        return self._sh
 
     def onglets(self) -> list[str]:
         return [ws.title for ws in self._sh.worksheets()]

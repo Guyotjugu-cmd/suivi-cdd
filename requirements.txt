@@ -8,3 +8,4 @@ opencv-python-headless>=4.8
 pillow>=10.0
 pillow-heif>=0.16
 pypdfium2>=4.0
+openpyxl>=3.1   # récapitulatif Excel du dossier comptable

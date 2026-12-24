@@ -82,6 +82,9 @@ SANS_MOT_DE_PASSE = _reglage("AUTORISER_SANS_MOT_DE_PASSE", "") == "1"
 # Logo de la barre latérale : vide = logo ROTTA intégré (logos.py), ou une adresse https://...
 LOGO_URL = _reglage("LOGO_URL", "")
 
+# Onglets créés par l'application elle-même (fiches, factures) : ignorés par la lecture des tableaux de paie.
+PREFIXE_ONGLETS_APP = "ROTTA - "
+
 # --- Colonnes de la feuille ----------------------------------------------------
 COL_NOM = "Salarié"
 COL_TYPE = "Type salarié"
