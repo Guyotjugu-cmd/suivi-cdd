@@ -20,6 +20,8 @@ ONGLET_VENTES = config.PREFIXE_ONGLETS_APP + "Ventes"
 ONGLET_ARTICLES = config.PREFIXE_ONGLETS_APP + "Articles vendus"
 ONGLET_ECR_VENTES = config.PREFIXE_ONGLETS_APP + "Écritures ventes"
 ONGLET_ECR_BANQUE = config.PREFIXE_ONGLETS_APP + "Écritures banque"
+ONGLET_DEVIS = config.PREFIXE_ONGLETS_APP + "Devis"
+ONGLET_CONTACTS = config.PREFIXE_ONGLETS_APP + "Contacts"
 TAILLE_MAX = 20 * 1024 * 1024
 
 # champ -> débuts de titre acceptés (sans accents ni espaces) ; « = » : titre exact.
@@ -35,10 +37,22 @@ CHAMPS_ARTICLE = {
     "Date": ["=date"], "Code comptable": ["codecomptable"], "Quantité": ["quantite"], "PU": ["=pu", "prixunitaire"],
     "Remise": ["remise"], "HT": ["totalht"], "TVA": ["totaltva", "montanttva"], "TTC": ["totalttc"]}
 CHAMPS_ECRITURE = {c: [] for c in ("Facture", "Date", "Compte", "Libellé", "Auxiliaire", "Débit", "Crédit")}
+CHAMPS_DEVIS = {
+    "Devis": ["=devis", "=numerodevis", "=ndevis"], "Client": ["=client"], "Contact": ["=alattentionde"], "Objet": ["objet"],
+    "Date": ["=date", "datedevis"], "HT": ["totalht"], "TVA": ["montanttva", "totaltva"], "TTC": ["totalttc"],
+    "Statut": ["statut"], "Commentaire": ["commentaire"]}
+# L'IBAN et le BIC ne sont pas repris : ROTTA n'en a pas besoin.
+CHAMPS_CONTACT = {
+    "Id": ["=id"], "Nom": ["=nom"], "Type": ["=type"], "Prénom contact": ["contactprenom"], "Nom contact": ["contactnom"],
+    "Téléphone": ["telephone"], "E-mail": ["email", "mail"], "Adresse": ["=adresse"], "Adresse 2": ["complement"],
+    "Code postal": ["codepostal"], "Ville": ["ville"], "Pays": ["pays"], "SIRET": ["nsiret", "siret"],
+    "N° TVA": ["ntva", "tvaintra"], "Commentaire": ["commentaire"], "Code auxiliaire": ["codeauxiliaire"], "CA": ["=ca"]}
+REQUIS_DEVIS = {"Devis", "Client", "Date", "HT", "Statut"}
+REQUIS_CONTACT = {"Id", "Nom", "SIRET", "Code auxiliaire"}
 REQUIS_VENTE = {"Facture", "Client", "Date", "HT", "TTC"}
 REQUIS_ARTICLE = {"Article", "Facture", "HT"}
 DATES = {"Date", "Date règlement", "Échéance"}
-NOMBRES = {"HT", "TVA", "TTC", "Acompte", "Restant dû", "Quantité", "PU", "Débit", "Crédit"}
+NOMBRES = {"HT", "TVA", "TTC", "Acompte", "Restant dû", "Quantité", "PU", "Débit", "Crédit", "CA"}
 
 
 class ErreurImport(Exception):
@@ -128,19 +142,34 @@ def _ecritures(grille: list[list], numeros: set[str]) -> list[dict] | None:
 
 
 def lire_export(nom: str, contenu: bytes) -> dict:
-    """{ventes, articles, sans_numero, illisibles, doubles, ignorees} à partir du fichier exporté."""
+    return lire_exports([(nom, contenu)])
+
+
+def lire_exports(fichiers: list[tuple[str, bytes]]) -> dict:
+    """{ventes, articles, devis, contacts, écritures, …} à partir des fichiers exportés, lus ensemble."""
+    pages = {}
+    for i, (nom, contenu) in enumerate(fichiers):
+        pages |= {(i, page): grille for page, grille in _pages(nom, contenu).items()}
     ventes: list[dict] = []
     articles: list[dict] = []
+    devis: list[dict] = []
+    contacts_: list[dict] = []
     ecr = {"ecr_ventes": [], "ecr_banque": []}
-    sans_titres: dict[str, list[list]] = {}
+    sans_titres: dict[tuple[int, str], list[list]] = {}
     ignorees, trouve = [], False
-    for page, grille in _pages(nom, contenu).items():
+    for page, grille in pages.items():
         # les articles d'abord : leur page a aussi les colonnes d'une facture
         if (l := _lignes(grille, CHAMPS_ARTICLE, REQUIS_ARTICLE)) is not None:
             articles += l
             trouve = True
         elif (l := _lignes(grille, CHAMPS_VENTE, REQUIS_VENTE)) is not None:
             ventes += l
+            trouve = True
+        elif (l := _lignes(grille, CHAMPS_DEVIS, REQUIS_DEVIS)) is not None:
+            devis += l
+            trouve = True
+        elif (l := _lignes(grille, CHAMPS_CONTACT, REQUIS_CONTACT)) is not None:
+            contacts_ += l
             trouve = True
         else:
             sans_titres[page] = grille
@@ -149,12 +178,14 @@ def lire_export(nom: str, contenu: bytes) -> dict:
         if l := _ecritures(grille, numeros):  # un compte 5… (banque) : ce sont des règlements
             ecr["ecr_banque" if any(e["Compte"][0] == "5" for e in l) else "ecr_ventes"] += l
         else:
-            ignorees.append(page)
+            ignorees.append(page[1])
     if not trouve:
         raise ErreurImport("Je ne reconnais pas ce fichier : aucune page n'a les colonnes FACTURE, CLIENT, DATE, "
-                           "TOTAL HT et TOTAL TTC d'un export de factures Isanet.")
-    illisibles = sorted({f"{x['Facture'] or '?'} ({', '.join(x['_douteux'])})" for x in ventes + articles
-                         if x["_douteux"]})
+                           "TOTAL HT et TOTAL TTC d'un export de factures Isanet, ni les titres d'un export de devis "
+                           "ou de contacts.")
+    tous = ventes + articles + devis + contacts_
+    illisibles = sorted({f"{x.get('Facture') or x.get('Devis') or x.get('Nom') or '?'} ({', '.join(x['_douteux'])})"
+                         for x in tous if x["_douteux"]})
     sans_numero = sum(1 for v in ventes if not v["Facture"])  # brouillons : pas encore des factures
     ventes = [v for v in ventes if v["Facture"]]
     articles = [a for a in articles if a["Facture"]]
@@ -163,9 +194,12 @@ def lire_export(nom: str, contenu: bytes) -> dict:
         if v["Facture"] in vus:
             doubles.append(v["Facture"])
         vus.add(v["Facture"])
-    for x in ventes + articles:
+    # le même contact ou le même devis exporté deux fois ne compte qu'une fois (la dernière ligne lue)
+    devis = list({d["Devis"]: d for d in devis if d["Devis"]}.values())
+    contacts_ = list({c["Id"]: c for c in contacts_ if c["Id"] and c["Nom"]}.values())
+    for x in ventes + articles + devis + contacts_:
         x.pop("_douteux")
-    return {"ventes": ventes, "articles": articles, "sans_numero": sans_numero, "illisibles": illisibles,
+    return {"ventes": ventes, "articles": articles, "devis": devis, "contacts": contacts_, "sans_numero": sans_numero, "illisibles": illisibles,
             "doubles": sorted(set(doubles)), "ignorees": ignorees, **ecr}
 
 
@@ -181,12 +215,12 @@ def _meme(ent: Any, entreprise: str) -> bool:
 
 
 def _ranger(reg: Registre, onglet: str, champs: dict, entreprise: str, lignes: list[dict], tout: bool,
-            aussi: set[str] = frozenset()) -> None:
-    """Remplace les factures présentes dans l'import (toutes celles de l'entreprise si `tout`) et garde le reste."""
+            aussi: set[str] = frozenset(), ident: str = "Facture") -> None:
+    """Remplace les factures (ou devis, contacts : `ident`) présentes dans l'import (toutes celles de l'entreprise si `tout`) et garde le reste."""
     colonnes = ["Entreprise", *champs]
-    arrivent = {x["Facture"] for x in lignes} | aussi
+    arrivent = {x[ident] for x in lignes} | aussi
     gardees = [l for l in reg.lire(onglet)
-               if not (_meme(l.get("Entreprise"), entreprise) and (tout or texte(l.get("Facture")) in arrivent))]
+               if not (_meme(l.get("Entreprise"), entreprise) and (tout or texte(l.get(ident)) in arrivent))]
     neuves = [{"Entreprise": config.canonique(entreprise), **_stockable(x, champs)} for x in lignes]
     reg.remplacer(onglet, colonnes, gardees + neuves)
 
@@ -196,6 +230,10 @@ def enregistrer(reg: Registre, entreprise: str, imp: dict, tout: bool = False) -
         _ranger(reg, ONGLET_VENTES, CHAMPS_VENTE, entreprise, imp["ventes"], tout)
     if imp["articles"]:
         _ranger(reg, ONGLET_ARTICLES, CHAMPS_ARTICLE, entreprise, imp["articles"], tout)
+    if imp["devis"]:
+        _ranger(reg, ONGLET_DEVIS, CHAMPS_DEVIS, entreprise, imp["devis"], tout, ident="Devis")
+    if imp["contacts"]:
+        _ranger(reg, ONGLET_CONTACTS, CHAMPS_CONTACT, entreprise, imp["contacts"], tout, ident="Id")
     # une facture du fichier sans écriture n'en a plus : ses anciennes lignes sont retirées
     factures = {v["Facture"] for v in imp["ventes"]}
     for k, onglet in (("ecr_ventes", ONGLET_ECR_VENTES), ("ecr_banque", ONGLET_ECR_BANQUE)):
@@ -209,10 +247,11 @@ def _relire(lignes: list[dict], champs: dict) -> list[dict]:
                 for c in champs}} for l in lignes]
 
 
-def charger(reg: Registre) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
-    """Ventes, articles, écritures de vente, écritures de banque."""
+def charger(reg: Registre) -> tuple[list[dict], ...]:
+    """Ventes, articles, écritures de vente, écritures de banque, devis, contacts."""
     return (_relire(reg.lire(ONGLET_VENTES), CHAMPS_VENTE), _relire(reg.lire(ONGLET_ARTICLES), CHAMPS_ARTICLE),
-            _relire(reg.lire(ONGLET_ECR_VENTES), CHAMPS_ECRITURE), _relire(reg.lire(ONGLET_ECR_BANQUE), CHAMPS_ECRITURE))
+            _relire(reg.lire(ONGLET_ECR_VENTES), CHAMPS_ECRITURE), _relire(reg.lire(ONGLET_ECR_BANQUE), CHAMPS_ECRITURE),
+            _relire(reg.lire(ONGLET_DEVIS), CHAMPS_DEVIS), _relire(reg.lire(ONGLET_CONTACTS), CHAMPS_CONTACT))
 
 
 def de(lignes: list[dict], entreprise: str) -> list[dict]:
@@ -314,6 +353,71 @@ def contacts(ventes: list[dict]) -> list[dict]:
                 "Code postal": v["Code postal"], "Ville": v["Ville"]}
         c.update({k: x for k, x in neuf.items() if x or k not in c})
     return sorted(out.values(), key=lambda c: c["Client"].casefold())
+
+
+def coordonnees(fiches: list[dict], ventes: list[dict]):
+    """Fonction (facture ou devis) -> (e-mail, téléphone) : la fiche contact d'abord, sinon l'e-mail des factures."""
+    ids = {c["Id"]: c for c in fiches}
+    noms = {cle(c["Nom"]): c for c in fiches}
+    mails = {cle(v["Client"]): v["E-mail"] for v in ventes if v["E-mail"]}
+
+    def trouver(x: dict) -> tuple[str, str]:
+        k = cle(x["Client"])
+        c = ids.get(x.get("Id client") or None) or noms.get(k) or {}
+        return c.get("E-mail") or x.get("E-mail") or mails.get(k, ""), c.get("Téléphone", "")
+    return trouver
+
+
+def fiches_a_corriger(fiches: list[dict]) -> list[dict]:
+    """Contacts dont le SIRET ou le n° de TVA manque ou semble faux (contrôle des chiffres, rien n'est vérifié en ligne)."""
+    from dossier import siret_douteux
+
+    out = []
+    for c in fiches:
+        siret, tva = "".join(c["SIRET"].split()), "".join(c["N° TVA"].split()).upper()
+        pro = "particulier" not in cle(c["Type"])
+        pb = []
+        if not siret:
+            pb += ["SIRET manquant"] if pro else []
+        elif len(siret) == 9 and siret.isdigit():
+            pb.append("SIREN (9 chiffres) à la place du SIRET (14)")
+        elif d := siret_douteux(siret):
+            pb.append(d.rstrip("."))
+        if tva.startswith("FR"):
+            if not re.fullmatch(r"FR[0-9A-Z]{2}\d{9}", tva):
+                pb.append("N° de TVA incomplet")
+            elif siret and tva[4:] != siret[:9]:
+                pb.append("Le n° de TVA et le SIRET ne sont pas de la même entreprise")
+            elif tva[2:4].isdigit() and int(tva[2:4]) != (12 + 3 * (int(tva[4:]) % 97)) % 97:
+                pb.append("N° de TVA : erreur de frappe possible")
+        if pb:
+            out.append({"Client": c["Nom"], "À corriger": " ; ".join(pb), "SIRET": c["SIRET"], "N° TVA": c["N° TVA"]})
+    return sorted(out, key=lambda x: x["Client"].casefold())
+
+
+def etat_devis(d: dict, factures: set[str] = frozenset()) -> str:
+    """Facturé, Accepté, Perdu, Brouillon ou En attente, d'après le statut d'Isanet et les factures liées."""
+    s = cle(d["Statut"])
+    if any(m in s for m in ("refus", "perdu", "annul", "rejet", "sanssuite", "expire")):
+        return "Perdu"
+    if d["Devis"] in factures or (s.startswith("factur") or "transform" in s):
+        return "Facturé"
+    if "brouillon" in s or "provisoire" in s:
+        return "Brouillon"
+    if any(m in s for m in ("accept", "sign", "valid", "gagn")) and not any(m in s for m in ("attente", "asign", "avalid", "non")):
+        return "Accepté"
+    return "En attente"
+
+
+def suivi_devis(devis: list[dict], ventes: list[dict], jour: date | None = None) -> list[dict]:
+    """Devis avec leur état et, pour ceux en attente, leur âge en jours (les plus gros montants d'abord)."""
+    jour = jour or date.today()
+    factures = {n for v in ventes if comptee(v) for n in re.split(r"[\s,;]+", v["Devis"]) if n}
+    out = []
+    for d in devis:
+        etat = etat_devis(d, factures)
+        out.append({**d, "État": etat, "Jours": (jour - d["Date"]).days if d["Date"] and etat == "En attente" else None})
+    return sorted(out, key=lambda d: -(d["HT"] or 0))
 
 
 def reglements(banque: list[dict]) -> list[dict]:

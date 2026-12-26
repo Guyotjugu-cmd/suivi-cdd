@@ -1922,7 +1922,7 @@ if page == "dossier":
         st.error(f"Lecture du dossier comptable impossible : {err}")
         st.stop()
     fiche_d = dc.fiche_de(fiches_d, nom)
-    ventes_e, articles_e, ecr_v, ecr_b = (isa.de(x, nom) for x in toutes_isa)
+    ventes_e, articles_e, ecr_v, ecr_b, devis_e, fiches_e = (isa.de(x, nom) for x in toutes_isa)
     registre = dc.Registre(classeur.tableur)
     partie = st.segmented_control(
         "Partie", ["factures", "ventes", "fiche", "envoi"], default="factures", key="dossier_partie",
@@ -1984,25 +1984,39 @@ if page == "dossier":
 
     elif partie == "ventes":
         ss.setdefault("isa_n", 0)
-        with st.expander("Importer un export Isanet", icon=":material/upload_file:", expanded=not ventes_e):
-            st.caption("Dans Isanet : Facturation → Factures → export Excel. Déposez ici le fichier avec toutes ses pages. "
-                       "Vous pouvez le refaire quand vous voulez : une facture déjà connue est mise à jour, "
-                       "pas ajoutée une deuxième fois.")
-            fichier_i = st.file_uploader(f"Export de {nom}", type=["xlsx", "csv"], key=f"isa_{nom}_{ss['isa_n']}")
-            if fichier_i:
+        with st.expander("Importer un export Isanet", icon=":material/upload_file:", expanded=not (ventes_e or devis_e or fiches_e)):
+            st.caption("Déposez ici les exports d'Isanet, Excel ou CSV : factures (avec toutes ses pages), devis et contacts. "
+                       "Un seul fichier ou plusieurs à la fois. Vous pouvez recommencer quand vous voulez : ce qui est "
+                       "déjà connu est mis à jour, pas ajouté une deuxième fois.")
+            fichiers_i = st.file_uploader(f"Exports de {nom}", type=["xlsx", "csv"], key=f"isa_{nom}_{ss['isa_n']}",
+                                          accept_multiple_files=True)
+            if fichiers_i:
                 try:
-                    imp = isa.lire_export(fichier_i.name, fichier_i.getvalue())
+                    imp = isa.lire_exports([(x.name, x.getvalue()) for x in fichiers_i])
                 except isa.ErreurImport as err:
                     st.error(str(err))
                 else:
                     k_i = isa.indicateurs(imp["ventes"])
                     st.markdown(f"**À vérifier avant d'enregistrer pour {html.escape(nom)}**")
-                    c = st.columns(3)
-                    c[0].metric("Factures", k_i["nb"])
-                    c[1].metric("Facturé HT", euros(k_i["ht"]))
-                    c[2].metric("Facturé TTC", euros(k_i["ttc"]))
-                    st.caption("Comparez avec « Totaux » dans le Dashboard d'Isanet, sur la même période : "
-                               f"les montants doivent être proches. {pluriel(len(imp['articles']), 'ligne')} d'articles.")
+                    if imp["ventes"]:
+                        c = st.columns(3)
+                        c[0].metric("Factures", k_i["nb"])
+                        c[1].metric("Facturé HT", euros(k_i["ht"]))
+                        c[2].metric("Facturé TTC", euros(k_i["ttc"]))
+                        st.caption("Comparez avec « Totaux » dans le Dashboard d'Isanet, sur la même période : les montants "
+                                   f"doivent être proches. {pluriel(len(imp['articles']), 'ligne')} d'articles.")
+                    if imp["devis"]:
+                        att_i = [d for d in isa.suivi_devis(imp["devis"], imp["ventes"] or ventes_e)
+                                 if d["État"] == "En attente"]
+                        st.markdown(f"**{len(imp['devis'])} devis**, dont {len(att_i)} en attente pour "
+                                    f"{euros(isa.somme(att_i, 'HT'))} HT.")
+                    if imp["contacts"]:
+                        ca_i = isa.somme(imp["contacts"], "CA")
+                        st.markdown(f"**{pluriel(len(imp['contacts']), 'contact')}**, chiffre d'affaires total "
+                                    f"{euros(ca_i)} HT.")
+                        if imp["ventes"] and abs(ca_i - k_i["ht"]) > 1:
+                            st.warning(f"Le chiffre d'affaires des contacts et celui des factures ont {euros(abs(ca_i - k_i['ht']))} "
+                                       "d'écart. Les deux exports ne couvrent peut-être pas la même période.")
                     if imp["ecr_banque"]:
                         regl_i = isa.reglements(imp["ecr_banque"])
                         st.caption(f"{pluriel(len(regl_i), 'règlement')} pour {euros(sum(x['Montant'] for x in regl_i))} : à "
@@ -2022,10 +2036,13 @@ if page == "dossier":
                                    "vide : " + ", ".join(imp["illisibles"][:5]))
                     if imp["ignorees"]:
                         st.caption("Pages non utilisées pour l'instant : " + ", ".join(imp["ignorees"]) + ".")
-                    tout_i = st.toggle("Ce fichier contient toutes les factures : retirer de ROTTA celles qui n'y sont plus",
-                                       key=f"isa_tout_{ss['isa_n']}", disabled=not ventes_e) and bool(ventes_e)
+                    tout_i = st.toggle("Ces exports sont complets : retirer de ROTTA ce qui n'y est plus",
+                                       key=f"isa_tout_{ss['isa_n']}",
+                                       disabled=not (ventes_e or devis_e or fiches_e),
+                                       help="Ne touche que ce qui est dans vos fichiers : un export de contacts "
+                                            "ne retire aucune facture.")
                     if st.button(f"Enregistrer pour {nom}", type="primary", icon=":material/save:", width="stretch",
-                                 key="isa_enr", disabled=not (imp["ventes"] or imp["articles"])):
+                                 key="isa_enr", disabled=not any(imp[x] for x in ("ventes", "articles", "devis", "contacts"))):
                         try:
                             with st.spinner("Enregistrement…"):
                                 isa.enregistrer(registre, nom, imp, tout_i)
@@ -2034,10 +2051,76 @@ if page == "dossier":
                         else:
                             ss["dossier_version"] += 1
                             ss["isa_n"] += 1
-                            ss["dossier_ok"] = f"Ventes de {nom} importées : {pluriel(len(imp['ventes']), 'facture')}."
+                            ss["dossier_ok"] = f"Import de {nom} enregistré : " + ", ".join(
+                                t_ for n_, t_ in ((len(imp["ventes"]), pluriel(len(imp["ventes"]), "facture")),
+                                                  (len(imp["devis"]), f"{len(imp['devis'])} devis"),
+                                                  (len(imp["contacts"]), pluriel(len(imp["contacts"]), "contact"))) if n_) + "."
                             st.rerun()
+        EUR_V = lambda *cols: {x: st.column_config.NumberColumn(x, format="euro") for x in cols}  # noqa: E731
+        coord_v = isa.coordonnees(fiches_e, ventes_e)
+
+        def vue_devis(annee) -> None:
+            tous_dv = isa.suivi_devis([d for d in devis_e if annee == "Toutes" or (d["Date"] and d["Date"].year == annee)],
+                                      ventes_e)
+            if not tous_dv:
+                st.caption("Aucun devis pour cette période." if devis_e else
+                           "Aucun devis importé. Exportez la liste des devis d'Isanet et déposez-la ci-dessus.")
+                return
+            st.dataframe(pd.DataFrame([{"État": e, "Devis": len(l), "HT": isa.somme(l, "HT")} for e in (
+                "En attente", "Accepté", "Facturé", "Perdu", "Brouillon") if (l := [d for d in tous_dv if d["État"] == e])]),
+                hide_index=True, width="stretch", column_config=EUR_V("HT"))
+            st.markdown("##### En attente")
+            att = [d for d in tous_dv if d["État"] == "En attente"]
+            if att:
+                vieux = [d for d in att if (d["Jours"] or 0) > 30]
+                st.caption(f"{len(att)} devis pour {euros(isa.somme(att, 'HT'))} HT, dont {len(vieux)} de plus de 30 jours. "
+                           "Les plus gros d'abord.")
+                st.dataframe(pd.DataFrame([{
+                    "Client": d["Client"], "HT": d["HT"], "Âge": d["Jours"], "Devis": d["Devis"], "Objet": d["Objet"],
+                    "Statut Isanet": d["Statut"], "Téléphone": coord_v(d)[1], "E-mail": coord_v(d)[0]} for d in att]),
+                    hide_index=True, width="stretch",
+                    column_config={"Âge": st.column_config.NumberColumn(format="%d j"), **EUR_V("HT")})
+            else:
+                st.caption("Aucun.")
+            with st.expander("Tous les devis"):
+                st.dataframe(pd.DataFrame([{"Date": d["Date"], "Devis": d["Devis"], "Client": d["Client"], "HT": d["HT"],
+                                            "TTC": d["TTC"], "État": d["État"], "Statut Isanet": d["Statut"],
+                                            "Commentaire": d["Commentaire"]} for d in tous_dv]),
+                             hide_index=True, width="stretch", column_config={
+                                 "Date": st.column_config.DateColumn(format="DD/MM/YYYY"), **EUR_V("HT", "TTC")})
+
+        def vue_contacts() -> None:
+            if fiches_e:
+                liste = [{"Client": x["Nom"], "Contact": f"{x['Prénom contact']} {x['Nom contact']}".strip(),
+                          "Téléphone": x["Téléphone"], "E-mail": x["E-mail"],
+                          "Adresse": " ".join(t_ for t_ in (x["Adresse"], x["Adresse 2"]) if t_),
+                          "Code postal": x["Code postal"], "Ville": x["Ville"], "SIRET": x["SIRET"], "N° TVA": x["N° TVA"]}
+                         for x in sorted(fiches_e, key=lambda x: x["Nom"].casefold())]
+                corr = isa.fiches_a_corriger(fiches_e)
+                muets = [x for x in fiches_e if not any(coord_v({"Client": x["Nom"], "Id client": x["Id"]}))]
+                if muets:
+                    carte("warning", "SANS E-MAIL NI TÉLÉPHONE", f"{pluriel(len(muets), 'contact')} sur {len(fiches_e)}. "
+                          "Impossible de les relancer depuis ces fiches : complétez-les dans Isanet.")
+                if corr:
+                    with st.expander(f"Numéros à corriger dans Isanet ({len(corr)})", icon=":material/edit_note:"):
+                        st.dataframe(pd.DataFrame(corr), hide_index=True, width="stretch")
+            else:
+                liste = isa.contacts(ventes_e)
+            cherche_v = st.text_input("Rechercher un contact", placeholder="Nom, ville…", key="isa_contact")
+            cts = [x for x in liste if not cherche_v or cherche_v.casefold() in " ".join(x.values()).casefold()]
+            st.caption(f"{pluriel(len(cts), 'contact')}" + (", d'après l'export des contacts." if fiches_e else
+                       ", d'après les factures. Un client jamais facturé n'y est pas."))
+            if cts:
+                st.dataframe(pd.DataFrame(cts), hide_index=True, width="stretch")
+
         if not ventes_e:
             st.info(f"Aucune vente importée pour {nom} pour l'instant.", icon=":material/receipt_long:")
+            if devis_e or fiches_e:
+                o_dc = st.tabs(["Devis", "Contacts"])
+                with o_dc[0]:
+                    vue_devis("Toutes")
+                with o_dc[1]:
+                    vue_contacts()
         else:
             annees_v = sorted({v["Date"].year for v in ventes_e if v["Date"]}, reverse=True)
             an_v = st.segmented_control("Année", ["Toutes"] + annees_v, default=annees_v[0] if annees_v else "Toutes",
@@ -2058,9 +2141,8 @@ if page == "dossier":
                 carte("ok" if diff_v >= 0 else "warning", f"ÉVOLUTION AU {ev[2]:%d/%m}",
                       f"{ind.fmt_eur(ev[0], 0)} HT, contre {ind.fmt_eur(ev[1], 0)} sur la même période en {an_v - 1} "
                       f"({diff_v:+.0f} %).")
-            o_v = st.tabs(["Vue d'ensemble", "Retards", "Règlements", "Clients", "Articles", "Contacts"])
+            o_v = st.tabs(["Vue d'ensemble", "Retards", "Règlements", "Devis", "Clients", "Articles", "Contacts"])
             clients_v = isa.par_client(vs)
-            EUR_V = lambda *cols: {x: st.column_config.NumberColumn(x, format="euro") for x in cols}  # noqa: E731
             with o_v[0]:
                 if an_v == "Toutes":
                     st.markdown("##### Facturé HT par année")
@@ -2088,7 +2170,8 @@ if page == "dossier":
                     st.caption("Aucune facture échue à encaisser.")
                 else:
                     st.dataframe(pd.DataFrame([{"Client": r["Client"], "Facture": r["Facture"], "Échéance": r["Échéance"],
-                                                "Retard": r["Jours"], "Reste": r["Reste"]} for r in rets]),
+                                                "Retard": r["Jours"], "Reste": r["Reste"], "Téléphone": coord_v(r)[1],
+                                                "E-mail": coord_v(r)[0]} for r in rets]),
                                  hide_index=True, width="stretch", column_config={
                                      "Échéance": st.column_config.DateColumn(format="DD/MM/YYYY"),
                                      "Retard": st.column_config.NumberColumn(format="%d j"), **EUR_V("Reste")})
@@ -2117,6 +2200,8 @@ if page == "dossier":
                     else:
                         st.caption("Aucune.")
             with o_v[3]:
+                vue_devis(an_v)
+            with o_v[4]:
                 top = clients_v[:10]
                 if top:
                     st.bar_chart(pd.DataFrame(top), x="Client", y="HT", horizontal=True, sort="-HT",
@@ -2126,20 +2211,15 @@ if page == "dossier":
                     st.dataframe(pd.DataFrame(clients_v), hide_index=True, width="stretch", column_config={
                         "Part": st.column_config.NumberColumn("Part du CA", format="%.1f %%"),
                         "Reste": st.column_config.NumberColumn("Reste TTC", format="euro"), **EUR_V("HT")})
-            with o_v[4]:
+            with o_v[5]:
                 arts = isa.par_article(articles_e, {v["Facture"] for v in vs if isa.comptee(v)})
                 if arts:
                     st.dataframe(pd.DataFrame(arts), hide_index=True, width="stretch", column_config={
                         "Quantité": st.column_config.NumberColumn(format="%g"), **EUR_V("HT")})
                 else:
                     st.caption("Aucun article importé pour ces factures.")
-            with o_v[5]:
-                cherche_v = st.text_input("Rechercher un contact", placeholder="Nom, ville…", key="isa_contact")
-                cts = [x for x in isa.contacts(ventes_e)
-                       if not cherche_v or cherche_v.casefold() in " ".join(x.values()).casefold()]
-                st.caption(f"{pluriel(len(cts), 'contact')}, d'après les factures. Un client jamais facturé n'y est pas.")
-                if cts:
-                    st.dataframe(pd.DataFrame(cts), hide_index=True, width="stretch")
+            with o_v[6]:
+                vue_contacts()
 
     elif not (C.DRIVE_URL and C.DRIVE_JETON):
         drive_non_relie()
