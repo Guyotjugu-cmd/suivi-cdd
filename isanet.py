@@ -280,9 +280,8 @@ def _relire(lignes: list[dict], champs: dict) -> list[dict]:
 
 def charger(reg: Registre) -> tuple[list[dict], ...]:
     """Ventes, articles, écritures de vente, écritures de banque, devis, contacts."""
-    return (_relire(reg.lire(ONGLET_VENTES), CHAMPS_VENTE), _relire(reg.lire(ONGLET_ARTICLES), CHAMPS_ARTICLE),
-            _relire(reg.lire(ONGLET_ECR_VENTES), CHAMPS_ECRITURE), _relire(reg.lire(ONGLET_ECR_BANQUE), CHAMPS_ECRITURE),
-            _relire(reg.lire(ONGLET_DEVIS), CHAMPS_DEVIS), _relire(reg.lire(ONGLET_CONTACTS), CHAMPS_CONTACT))
+    lus = reg.lire_tous([onglet for onglet, _ in RANGEMENTS])
+    return tuple(_relire(l, champs) for l, (_, champs) in zip(lus, RANGEMENTS))
 
 
 def de(lignes: list[dict], entreprise: str) -> list[dict]:

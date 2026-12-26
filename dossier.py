@@ -118,6 +118,22 @@ class Registre:
             return []
         return self._analyser(ws.get_all_values(value_render_option="UNFORMATTED_VALUE"))[1]
 
+    def lire_tous(self, titres: list[str]) -> list[list[dict]]:
+        """Plusieurs onglets en une seule requête (sinon un par un)."""
+        presents = {w.title for w in self._sh.worksheets()}
+        voulus = [t for t in titres if t in presents]
+        if not voulus:
+            return [[] for _ in titres]
+        try:
+            rep = self._sh.values_batch_get(["'" + t.replace("'", "''") + "'" for t in voulus],
+                                            params={"valueRenderOption": "UNFORMATTED_VALUE"})["valueRanges"]
+            if len(rep) != len(voulus):
+                raise ValueError("réponse incomplète")
+            lus = {t: self._analyser(r.get("values", []))[1] for t, r in zip(voulus, rep)}
+        except Exception:  # noqa: BLE001 - repli sûr : lecture onglet par onglet
+            lus = {t: self.lire(t) for t in voulus}
+        return [lus.get(t, []) for t in titres]
+
     def ecrire(self, titre: str, colonnes: list[str], identite: Callable[[dict], str], lignes: list[dict]) -> int:
         """Met à jour les lignes déjà présentes (même identité) et ajoute les autres. Seules les cases
         fournies et différentes sont écrites. Renvoie le nombre de lignes touchées."""

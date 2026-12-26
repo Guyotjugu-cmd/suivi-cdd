@@ -440,7 +440,7 @@ class Classeur:
     def nouveau_mois(self, source: str, nom: str, garder_salaries: bool = False) -> Rapport:
         """Duplique l'onglet `source` sous le nom `nom` (formules et mise en forme comprises),
         puis vide les cases de saisie de chaque tableau. Avec garder_salaries, les noms et
-        types restent : seules les autres colonnes de saisie (ACP, jours, heures) sont vidées."""
+        types restent : les autres colonnes de saisie (ACP, jours, heures, transport…) sont vidées."""
         nom = " ".join(nom.split())
         if not nom:
             return Rapport(conflits=["Donnez un nom au nouvel onglet."])
@@ -453,7 +453,7 @@ class Classeur:
         for t in lire_feuille(nouveau):
             for _, r in t.df.iterrows():
                 ligne = int(r["_ligne"])
-                for col in config.COLONNES_EDITABLES:
+                for col in dict.fromkeys([*config.COLONNES_EDITABLES, config.COL_TRANSPORT]):  # montants du mois
                     if col in t.col_index and col not in garder and not vide(r[col]) and (ligne, col) not in t.formules:
                         data.append({"range": a1(ligne, t.col_index[col] + 1), "values": [[""]]})
         if data:

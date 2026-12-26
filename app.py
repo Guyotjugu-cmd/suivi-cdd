@@ -38,6 +38,7 @@ def _recharger_si_mis_a_jour() -> None:
 
 _recharger_si_mis_a_jour()
 
+import accueil as acc
 import agent_ia
 import animations
 import drive
@@ -123,7 +124,7 @@ st.markdown(
     .pastille.manque { background: #FBEBDD; color: #B4561E; }
     .st-key-contexte { background: #FFFFFF; border: 1px solid var(--bordure, #DCE3EE); border-radius: 16px;
         padding: 0.6rem 1rem 0.8rem; margin-bottom: 0.6rem; box-shadow: 0 6px 18px rgba(23, 42, 73, 0.05); }
-    .st-key-nav { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); width: min(860px, 97vw);
+    .st-key-nav { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); width: min(720px, 97vw);
         z-index: 999990; background: rgba(255, 255, 255, 0.97); backdrop-filter: blur(10px);
         border: 1px solid var(--trait); border-radius: 26px; box-shadow: 0 12px 34px rgba(23, 42, 73, 0.18);
         padding: 7px 8px; }
@@ -166,7 +167,9 @@ st.markdown(
     [data-baseweb="tab"] p { font-weight: 600; }
     [data-testid="stExpander"] details { background: #FFFFFF; border-radius: 14px; }
     [data-testid="stDataFrame"] { border-radius: 12px; overflow: hidden; }
-    .st-key-nav [data-testid="stColumn"]:has(.st-key-nav_plus) { display: none !important; }
+    [class*="st-key-choix_vue_"] { background: none; box-shadow: none; margin-bottom: 0.4rem; }
+    [class*="st-key-choix_vue_"] button { min-height: 46px; }
+    [class*="st-key-choix_vue_"] button p { font-weight: 700; }
 
     /* ---------------------------------------------------------------- téléphone */
     @media (max-width: 640px) {
@@ -178,33 +181,17 @@ st.markdown(
         [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-voir_"]) > [data-testid="stColumn"]:first-child {
             flex: 1 1 100% !important; }
         [data-testid="stMainBlockContainer"] { padding: 0.6rem 0.85rem 7.5rem !important; }
-        /* barre du bas : 5 onglets + « Plus », icônes et libellés lisibles */
+        /* barre du bas : icônes et libellés lisibles */
         .st-key-nav { width: calc(100vw - 16px); bottom: calc(8px + env(safe-area-inset-bottom)); border-radius: 22px;
             padding: 5px 5px; }
-        .st-key-nav [data-testid="stColumn"]:has(.st-key-nav_entreprise),
-        .st-key-nav [data-testid="stColumn"]:has(.st-key-nav_mois),
-        .st-key-nav [data-testid="stColumn"]:has(.st-key-nav_cotis),
-        .st-key-nav [data-testid="stColumn"]:has(.st-key-nav_dossier),
-        .st-key-nav [data-testid="stColumn"]:has(.st-key-nav_ia) { display: none !important; }
-        .st-key-nav [data-testid="stColumn"]:has(.st-key-nav_plus) { display: flex !important; }
         .st-key-nav [data-testid="stHorizontalBlock"] { gap: 2px !important; }
         .st-key-nav button { height: 56px; border-radius: 16px !important; }
         .st-key-nav button { padding: 4px 0 !important; }
         .st-key-nav button p { font-size: 0.62rem !important; letter-spacing: -0.01em; overflow: visible;
             text-overflow: clip; }
-        .affiche .tag { white-space: nowrap; }
+        .affiche .tag, .affiche .quoi { white-space: nowrap; }
+        .affiche .quand { display: none; }
         .st-key-nav button [data-testid="stIconMaterial"] { font-size: 1.45rem !important; }
-        .st-key-nav_plus button { height: 56px; border-radius: 16px !important; padding: 4px 2px !important;
-            border: none !important; background: transparent; color: #7A879C; }
-        .st-key-nav_plus button[kind="primary"], .st-key-nav_plus [data-testid="stPopoverButton"][kind="primary"] {
-            background: var(--nuit) !important; color: var(--or) !important; }
-        .st-key-nav_plus button > div { justify-content: center; }
-        .st-key-nav_plus button > div > div[aria-hidden="true"] { display: none !important; }
-        .st-key-nav_plus button span[data-has-shortcut] { display: flex !important; flex-direction: column !important;
-            align-items: center; gap: 1px !important; }
-        .st-key-nav_plus button span[data-has-shortcut] > span:first-child { margin: 0 !important; }
-        .st-key-nav_plus button p { font-size: 0.62rem !important; font-weight: 600; }
-        .st-key-nav_plus button [data-testid="stIconMaterial"] { font-size: 1.45rem !important; margin: 0 !important; }
         /* en-têtes plus compacts */
         .entete { gap: 0.6rem; margin-bottom: 0.7rem; }
         .entete img { width: 40px; height: 40px; }
@@ -470,7 +457,7 @@ def fenetre_nouvelle_entreprise(tables_toutes: dict, onglets: list[str], courant
     modele = st.selectbox("Copier la présentation de", du_courant,
                           help="Les colonnes et les formules de ce tableau sont reprises ; ses salariés ne le sont pas.")
     mois_e = st.multiselect("Dans les mois", onglets, default=[courant],
-                            help="Les mois créés ensuite avec « Nouveau mois » contiendront aussi l'entreprise.")
+                            help="Les mois créés ensuite contiendront aussi l'entreprise.")
     nom_c = config.canonique(nom_e)
     if nom_c and any(config.meme_entreprise(t.nom, nom_c) for t in tables_toutes.values() if t.onglet in mois_e):
         st.warning(f"« {nom_c} » existe déjà dans un de ces mois : elle n'y sera pas ajoutée une deuxième fois.")
@@ -511,7 +498,7 @@ def fenetre_nouveau_mois(onglets: list[str], courant: str) -> None:
         ["Tout : salariés, types, acomptes, jours et heures",
          "Garder les salariés et leurs types ; vider acomptes, jours et heures"],
     )
-    st.caption("Les autres colonnes (Net versé, MSA, notes…) sont copiées telles quelles.")
+    st.caption("Net versé et transport sont aussi remis à zéro. Les autres colonnes (MSA, notes…) sont copiées telles quelles.")
     if st.button("Créer le mois", icon=":material/add:", type="primary", width="stretch"):
         with st.spinner("Création dans le Google Sheet…"):
             try:
@@ -529,11 +516,49 @@ def fenetre_nouveau_mois(onglets: list[str], courant: str) -> None:
 # --------------------------------------------------------------------------- navigation
 ss = st.session_state
 onglets = list(dict.fromkeys(t.onglet for t in tables.values()))
+
+
+@st.cache_resource
+def _mois_auto() -> dict:
+    return {"verrou": threading.Lock(), "essais": {}}  # partagé par toutes les sessions : un seul essai par heure
+
+
+def creer_mois_du_calendrier() -> None:
+    """Le mois du calendrier n'a pas d'onglet : il est créé à partir du plus récent, salariés compris."""
+    a_creer = bu.mois_a_creer(onglets)
+    if not a_creer:
+        return
+    source, nom_m = a_creer
+    m = _mois_auto()
+    with m["verrou"]:
+        if time.time() - m["essais"].get(nom_m, 0) < 3600:
+            return
+        m["essais"][nom_m] = time.time()
+        try:
+            with st.spinner(f"Nouveau mois : création de « {nom_m} »…"):
+                rapport = classeur.nouveau_mois(source, nom_m, garder_salaries=True)
+            probleme = " ".join(rapport.conflits)
+        except Exception as err:  # noqa: BLE001
+            probleme = str(err)
+    if probleme:
+        ss["mois_auto_err"] = f"« {nom_m} » n'a pas pu être créé automatiquement : {probleme}"
+        return
+    get_tables.clear()
+    ss["version"] += 1
+    ss["onglet_a_ouvrir"] = nom_m
+    ss["mois_auto_ok"] = (f"Nouveau mois : « {nom_m} » a été créé à partir de « {source} ». Les salariés et leurs types sont "
+                          "repris ; jours, heures, acomptes, transport et net versé sont remis à zéro. Retirez ceux qui sont partis.")
+    st.rerun()
+
+
+creer_mois_du_calendrier()
 a_ouvrir = ss.pop("onglet_a_ouvrir", None)
 if a_ouvrir in onglets:
     ss["onglet"] = a_ouvrir
-if ss.get("onglet") not in onglets:
-    ss["onglet"] = onglets[-1]  # le mois le plus récent (onglets dans l'ordre du classeur)
+PERIODES = bu.periodes_onglets(onglets)  # {« BS Novembre »: (2026, 11), …}
+if ss.get("onglet") not in onglets:  # à l'ouverture : le mois du calendrier, sinon le plus récent
+    ce_mois = (date.today().year, date.today().month)
+    ss["onglet"] = next((o for o, p in PERIODES.items() if p == ce_mois), onglets[-1])
 onglet = ss["onglet"]
 du_mois = {k: t for k, t in tables.items() if t.onglet == onglet}
 noms = [t.nom for t in du_mois.values()]
@@ -837,32 +862,29 @@ def suivi_taches() -> None:
 
 PAGES = [
     ("accueil", "Accueil", ":material/home:"),
-    ("entreprise", "Entreprise", ":material/domain:"),
-    ("mois", "Mois", ":material/calendar_month:"),
-    ("dash", "Tableau", ":material/dashboard:"),
-    ("cotis", "Cotisations", ":material/calculate:"),
     ("saisie", "Saisie", ":material/edit_note:"),
+    ("dash", "Salaires", ":material/payments:"),
     ("docs", "Documents", ":material/upload_file:"),
-    ("archives", "Archives", ":material/inventory_2:"),
-    ("dossier", "Dossier", ":material/folder_managed:"),
+    ("archives", "Classeur", ":material/folder_managed:"),
     ("ia", "Assistant", ":material/smart_toy:"),
 ]
+# Onglets qui regroupent deux pages : le choix s'affiche en haut de l'écran, le dernier utilisé est retenu.
+VUES = {"dash": {"dash": "📊 Tableau", "cotis": "🧮 Cotisations"},
+        "archives": {"archives": "🗄️ Archives", "dossier": "📒 Dossier comptable"}}
+groupe = next((g for g, v in VUES.items() if page in v), None)
+if groupe:
+    ss[f"vue_{groupe}"] = page
 if C.DRIVE_URL and C.DRIVE_JETON:
     precharger_drive(ss.get(f"archive_ent_{nom}") or nom)  # l'onglet Archives s'ouvrira sans attendre
-# Sur téléphone, la barre du bas garde 5 onglets ; les autres passent dans « Plus » (voir le CSS mobile).
-PAGES_PLUS = ["entreprise", "mois", "cotis", "dossier", "ia"]
 with st.container(key="nav"):
-    colonnes_nav = st.columns(len(PAGES) + 1, gap=None)
-    for col, (p, libelle, icone) in zip(colonnes_nav, PAGES):
-        col.button(libelle, icon=icone, key=f"nav_{p}", on_click=aller, args=(p,), width="stretch",
-                   type="primary" if page == p else "tertiary")
-    with colonnes_nav[-1].container(key="nav_plus"):
-        with st.popover("Plus", icon=":material/more_horiz:", width="stretch", key=f"nav_plus_menu_{page}",
-                        type="primary" if page in PAGES_PLUS else "tertiary"):
-            for p, libelle, icone in PAGES:
-                if p in PAGES_PLUS:
-                    st.button(libelle, icon=icone, key=f"navplus_{p}", on_click=aller, args=(p,), width="stretch",
-                              type="primary" if page == p else "secondary")
+    for col, (p, libelle, icone) in zip(st.columns(len(PAGES), gap=None), PAGES):
+        col.button(libelle, icon=icone, key=f"nav_{p}", on_click=aller, args=(ss.get(f"vue_{p}", p),), width="stretch",
+                   type="primary" if p in (page, groupe) else "tertiary")
+if groupe:
+    ss[f"choix_vue_{groupe}"] = page
+    st.segmented_control("Partie de l'onglet", list(VUES[groupe]), key=f"choix_vue_{groupe}", format_func=VUES[groupe].get,
+                         label_visibility="collapsed", width="stretch",
+                         on_change=lambda: aller(ss[f"choix_vue_{groupe}"] or page))
 
 
 def _choisir(champ: str, cle_widget: str) -> None:
@@ -918,20 +940,44 @@ def donnees_mois(tabs: dict) -> pd.DataFrame:
     return pd.concat(morceaux, ignore_index=True) if morceaux else pd.DataFrame(columns=[C.COL_NOM, "_ligne"])
 
 
+@st.cache_data(ttl=300, show_spinner="Lecture du dossier comptable…")
+def get_dossier(_classeur: sheets.Classeur, version: int) -> tuple[dict, dict]:
+    reg = dc.Registre(_classeur.tableur)
+    return reg.fiches(), reg.factures()
+
+
+@st.cache_data(ttl=300, show_spinner="Lecture des ventes…")
+def get_ventes(_classeur: sheets.Classeur, version: int) -> tuple:
+    return isa.charger(dc.Registre(_classeur.tableur))
+
+
+def carte(genre: str, tag: str, texte_: str) -> None:
+    st.markdown(f'<div class="carte-info {genre}"><span class="tag-carte">{html.escape(tag)}</span>'
+                f'<p>{html.escape(texte_)}</p></div>', unsafe_allow_html=True)
+
+
+def euros(v: float) -> str:
+    return f"{v:,.2f} €".replace(",", " ").replace(".", ",")
+
+
 # --------------------------------------------------------------------------- accueil
 if C.DRIVE_URL and C.DRIVE_JETON:
     suivi_taches()  # envois Drive en arrière-plan : en cours, réussis, erreurs
 
 if page == "accueil":
     entete("Accueil", AUJOURDHUI)
+    for cle_m, affiche in (("mois_auto_ok", st.success), ("mois_auto_err", st.warning), ("ent_ok", st.success)):
+        if msg := ss.pop(cle_m, None):
+            affiche(msg, icon=":material/info:" if affiche is st.warning else ":material/check_circle:")
     tout = donnees_mois(du_mois)
     km = ind.kpis(tout)
     sal = ind.salaries(tout)
     avec_bs = int((pd.to_numeric(sal.get(C.COL_BS, pd.Series(dtype=float)), errors="coerce").fillna(0) > 0).sum())
     avancement = avec_bs / len(sal) * 100 if len(sal) else 0
+    en_cours = PERIODES.get(onglet) == (auj.year, auj.month)
     st.markdown(
         f'''<div class="affiche">
-          <div class="ligne-haut"><span class="tag">CE MOIS-CI</span>
+          <div class="ligne-haut"><span class="tag">{"CE MOIS-CI" if en_cours else "MOIS AFFICHÉ"}</span>
             <span class="quoi">{html.escape(onglet.upper())}</span><span class="quand">{pluriel(len(du_mois), "entreprise")}</span></div>
           <div class="corps">
             <div><p class="petit">ESTIMATION DU MOIS</p><p class="gros">{ind.fmt_eur(km["estimation"], 0)}</p>
@@ -944,107 +990,107 @@ if page == "accueil":
         </div>''',
         unsafe_allow_html=True,
     )
-    b = st.columns(3)
-    b[0].button("Saisir", icon=":material/edit_note:", on_click=aller, args=("saisie",), width="stretch", type="primary")
-    b[1].button("Tableau de bord", icon=":material/dashboard:", on_click=aller, args=("dash",), width="stretch")
-    b[2].link_button("Google Sheet", classeur.url, icon=":material/open_in_new:", width="stretch")
+    if len(onglets) > 1:
+        ss["pastille_mois"] = onglet
+        st.pills("Mois", onglets[-12:] if onglet in onglets[-12:] else onglets, key="pastille_mois",
+                 label_visibility="collapsed", on_change=lambda: ss.update(onglet=ss["pastille_mois"] or onglet))
+
+    section("À faire")
+    zone_faire = st.container()  # remplie en dernier : la page s'affiche sans attendre les lectures
 
     section("Entreprises")
-    cols = st.columns(max(2, min(4, len(du_mois))))
-    for i, t in enumerate(du_mois.values()):
-        k = ind.kpis(t.df)
-        with cols[i % len(cols)].container(border=True, key=f"tuile_{i}"):
-            actif = t.nom == nom
-            st.markdown(
-                f'<p class="tuile-nom">{html.escape(t.nom)}{" <span class=\'actif\'>●</span>" if actif else ""}</p>'
-                f'<p class="tuile-chiffre">{ind.fmt_eur(k["estimation"], 0)}</p>'
-                f'<p class="tuile-detail">{pluriel(k["nb_salaries"], "salarié")} · {ind.fmt_nb(k["heures"], 0)} h</p>',
-                unsafe_allow_html=True,
-            )
-            st.button("Ouvrir", key=f"ouvrir_{i}", icon=":material/arrow_forward:", on_click=aller,
-                      args=("dash",), kwargs={"entreprise": t.nom}, type="tertiary")
+    tuiles = list(du_mois.values())
+    for debut in range(0, len(tuiles) + 1, 3):  # la dernière case sert à ajouter une entreprise
+        cols = st.columns(3)
+        for i, col in enumerate(cols, start=debut):
+            if i < len(tuiles):
+                t = tuiles[i]
+                k = ind.kpis(t.df)
+                reste = len(acc.sans_bs(t))
+                with col.container(border=True, key=f"tuile_{i}"):
+                    st.markdown(
+                        f'<p class="tuile-nom">{html.escape(t.nom)}</p>'
+                        f'<p class="tuile-chiffre">{ind.fmt_eur(k["estimation"], 0)}</p>'
+                        f'<p class="tuile-detail">{pluriel(k["nb_salaries"], "salarié")} · {ind.fmt_nb(k["heures"], 0)} h · '
+                        f'BS {k["nb_salaries"] - reste}/{k["nb_salaries"]}</p>',
+                        unsafe_allow_html=True,
+                    )
+                    st.button("Ouvrir", key=f"ouvrir_{i}", icon=":material/arrow_forward:", on_click=aller,
+                              args=("dash",), kwargs={"entreprise": t.nom}, type="tertiary")
+            elif i == len(tuiles):
+                with col.container(border=True, key="tuile_nouvelle"):
+                    st.markdown('<p class="tuile-nom">Une de plus ?</p><p class="tuile-detail">Ajoute son tableau vide dans '
+                                "le mois affiché.</p>", unsafe_allow_html=True)
+                    if st.button("Nouvelle entreprise", icon=":material/add_business:", key="btn_nouvelle_ent",
+                                 width="stretch"):
+                        fenetre_nouvelle_entreprise(tables, onglets, onglet)
 
-    section("Mois")
-    ss["pastille_mois"] = onglet
-    st.pills("Mois", onglets, key="pastille_mois", label_visibility="collapsed",
-             on_change=lambda: ss.update(onglet=ss["pastille_mois"] or onglet))
+    with st.expander("Comparer les mois", icon=":material/calendar_month:"):
+        lignes_m = []
+        for o in reversed(onglets):
+            tabs_o = {k_: t for k_, t in tables.items() if t.onglet == o}
+            k = ind.kpis(donnees_mois(tabs_o))
+            lignes_m.append({"Mois": o, "Entreprises": len(tabs_o), "Salariés": k["nb_salaries"], "Heures": k["heures"],
+                             "Estimation": k["estimation"], "BS finale": k["bs_finale"]})
+        st.dataframe(pd.DataFrame(lignes_m), hide_index=True, width="stretch", column_config={
+            "Heures": st.column_config.NumberColumn(format="%g h"),
+            **{x: st.column_config.NumberColumn(format="euro") for x in ("Estimation", "BS finale")}})
+        st.caption("Le mois en cours se crée tout seul le 1er, avec les salariés du mois précédent. Utilisez ce bouton "
+                   "seulement pour préparer un mois à l'avance.")
+        if st.button("Préparer un mois à l'avance", icon=":material/calendar_add_on:", width="stretch"):
+            fenetre_nouveau_mois(onglets, onglets[-1])
 
-    section("À vérifier")
-    al = ind.alertes(tout)
-    if not al:
-        st.markdown('<div class="carte-info ok"><span class="tag-carte">TOUT EST EN ORDRE</span>'
-                    '<p>Aucun point à vérifier pour ce mois.</p></div>', unsafe_allow_html=True)
-    else:
-        cols = st.columns(2)
-        for i, (niveau, msg) in enumerate(al[:6]):
-            tag = "À CORRIGER" if niveau == "warning" else "À COMPLÉTER"
-            cols[i % 2].markdown(f'<div class="carte-info {niveau}"><span class="tag-carte">{tag}</span>'
-                                 f'<p>{html.escape(msg)}</p></div>', unsafe_allow_html=True)
-        if len(al) > 6:
-            st.caption(f"… et {len(al) - 6} autre(s) point(s) dans le tableau de bord.")
-
-    st.write("")
-    a = st.columns(2)
-    if a[0].button("Nouveau mois", icon=":material/calendar_add_on:", width="stretch"):
-        fenetre_nouveau_mois(onglets, onglet)
-    if a[1].button("Actualiser les données", icon=":material/refresh:", width="stretch"):
+    a = st.columns(3)
+    if a[0].button("Actualiser", icon=":material/refresh:", width="stretch"):
+        ss["dossier_version"] = ss.get("dossier_version", 0) + 1
         actualiser()
-    if config.APP_PASSWORD and st.button("Se déconnecter", icon=":material/logout:", type="tertiary",
-                                         help="Ferme la session et oublie cet appareil."):
+    a[1].link_button("Google Sheet", classeur.url, icon=":material/open_in_new:", width="stretch")
+    if config.APP_PASSWORD and a[2].button("Se déconnecter", icon=":material/logout:", width="stretch",
+                                           help="Ferme la session et oublie cet appareil."):
         st.session_state.clear()
         st.session_state["sortie_volontaire"] = True  # ne pas se reconnecter avec l'ancien cookie
         st.rerun()
 
-# --------------------------------------------------------------------------- entreprise
-if page == "entreprise":
-    entete("Entreprise", onglet.upper())
-    if msg := ss.pop("ent_ok", None):
-        st.success(msg, icon=":material/check_circle:")
-    e1, e2 = st.columns([3, 1.3], vertical_alignment="center")
-    e1.caption("Choisissez l'entreprise à suivre. Chaque tableau du Google Sheet est traité séparément.")
-    if e2.button("Nouvelle entreprise", icon=":material/add_business:", width="stretch", key="btn_nouvelle_ent"):
-        fenetre_nouvelle_entreprise(tables, onglets, onglet)
-    cols = st.columns(2)
-    for i, t in enumerate(du_mois.values()):
-        k = ind.kpis(t.df)
-        with cols[i % 2].container(border=True, key=f"choix_ent_{i}"):
-            st.markdown(
-                f'<p class="tuile-nom">{html.escape(t.nom)}</p>'
-                f'<p class="tuile-chiffre">{pluriel(k["nb_salaries"], "salarié")}</p>'
-                f'<p class="tuile-detail">Estimation {ind.fmt_eur(k["estimation"], 0)} · '
-                f'BS finale {ind.fmt_eur(k["bs_finale"], 0)} · indemnités {ind.fmt_eur(k["indemnites"], 0)}</p>',
-                unsafe_allow_html=True,
-            )
-            actif = t.nom == nom
-            st.button("Sélectionnée" if actif else "Choisir", key=f"ent_{i}", width="stretch",
-                      icon=":material/check:" if actif else ":material/arrow_forward:",
-                      type="primary" if actif else "secondary",
-                      on_click=aller, args=("dash",), kwargs={"entreprise": t.nom})
+    with zone_faire:
+        ventes_a, devis_a, note_a = [], [], ""
+        try:
+            toutes_a = get_ventes(classeur, ss.setdefault("dossier_version", 0))
+            ventes_a, devis_a = toutes_a[0], toutes_a[4]
+        except Exception:  # noqa: BLE001 - l'accueil s'affiche quand même
+            note_a = "Les ventes Isanet n'ont pas pu être lues : les retards de paiement ne sont pas affichés."
+        docs_a = {}
+        if C.DRIVE_URL and C.DRIVE_JETON:
+            for t in du_mois.values():  # sans jamais attendre le Drive
+                try:
+                    docs_a[t.nom] = deja_lu("docs", t.nom)
+                except drive.ErreurDrive:
+                    docs_a[t.nom] = None
+        per_a = PERIODES.get(onglet)
+        prec_a = None
+        if per_a:
+            prec_a = max((o for o, p in PERIODES.items() if p < per_a), key=PERIODES.get, default=None)
+        liste_a = acc.a_faire(onglet, list(du_mois.values()), [t for t in tables.values() if t.onglet == prec_a],
+                              PERIODES.get(prec_a), docs_a, ventes_a, devis_a, periode=per_a)
 
-# --------------------------------------------------------------------------- mois
-if page == "mois":
-    entete("Mois", AUJOURDHUI)
-    if st.button("Nouveau mois", icon=":material/calendar_add_on:", type="primary"):
-        fenetre_nouveau_mois(onglets, onglet)
-    cols = st.columns(3)
-    for i, o in enumerate(reversed(onglets)):
-        tabs_o = {k: t for k, t in tables.items() if t.onglet == o}
-        k = ind.kpis(donnees_mois(tabs_o))
-        with cols[i % 3].container(border=True, key=f"choix_mois_{i}"):
-            st.markdown(
-                f'<p class="tuile-nom">{html.escape(o)}</p>'
-                f'<p class="tuile-chiffre">{ind.fmt_eur(k["estimation"], 0)}</p>'
-                f'<p class="tuile-detail">{pluriel(len(tabs_o), "entreprise")} · '
-                f'{pluriel(k["nb_salaries"], "salarié")}</p>',
-                unsafe_allow_html=True,
-            )
-            actif = o == onglet
-            st.button("Ouvert" if actif else "Ouvrir", key=f"mois_{i}", width="stretch",
-                      icon=":material/check:" if actif else ":material/arrow_forward:",
-                      type="primary" if actif else "secondary", on_click=aller, args=("accueil",), kwargs={"onglet": o})
+        def carte_action(i: int, x: dict) -> None:
+            g, d_ = st.columns([5, 1.5], vertical_alignment="center")
+            with g:
+                carte(x["niveau"], x["tag"], x["texte"])
+            d_.button(x["bouton"], key=f"faire_{i}", icon=":material/arrow_forward:", width="stretch", on_click=aller,
+                      args=(x["page"],), kwargs=x["choix"])
 
-# --------------------------------------------------------------------------- documents (Google Drive)
-# --------------------------------------------------------------------------- documents : aperçu et suppression
+        if not liste_a:
+            carte("ok", "TOUT EST EN ORDRE", "Rien à faire pour ce mois.")
+        for i, x in enumerate(liste_a[:4]):
+            carte_action(i, x)
+        if len(liste_a) > 4:
+            with st.expander(f"Voir la suite ({len(liste_a) - 4})"):
+                for i, x in enumerate(liste_a[4:], start=4):
+                    carte_action(i, x)
+        if note_a:
+            st.caption(note_a)
+
+
 def pages_apercu(contenu: bytes, mime: str, maxi: int = 15) -> list[bytes]:
     """Pages d'un PDF ou d'une photo, en images JPEG pour les afficher (rien n'est écrit sur disque)."""
     import io
@@ -1615,8 +1661,8 @@ if page == "archives":
             d["genre"] = (d.get("description") or "").split(" · ")[0].split("\n")[0] or "Autre"
             if d.get("axe", "factures") == "factures":
                 d["annee"], d["mois"] = drive.classement(d)
-        axe = st.segmented_control("Partie", ["factures", "salaries", "bulletins"], default="factures",
-                                   key="archive_axe",
+        ss.setdefault("archive_axe", "factures")  # peut aussi être choisi par un bouton de l'accueil
+        axe = st.segmented_control("Partie", ["factures", "salaries", "bulletins"], key="archive_axe",
                                    format_func={"factures": "🧾 Factures et tickets",
                                                 "salaries": "👤 Salariés · DPAE et contrats",
                                                 "bulletins": "💶 Bulletins de salaire"}.get) or "factures"
@@ -1716,7 +1762,7 @@ if page == "archives":
                 if x and sheets.norm(x) not in vus_b:
                     vus_b[sheets.norm(x)] = x
             noms_b = list(vus_b.values())
-            periode_onglet = bu.mois_de_onglet(onglet)
+            periode_onglet = PERIODES.get(onglet)
             buls = [d for d in tous_docs if d.get("axe") == "salaries" and d["genre"] == bu.TYPE]
             for d in buls:
                 d["periode"] = bu.periode_du_nom(d.get("nom", "")) or bu.periode_de_description(
@@ -1888,26 +1934,6 @@ if page == "archives":
 
 
 # --------------------------------------------------------------------------- dossier comptable
-@st.cache_data(ttl=300, show_spinner="Lecture du dossier comptable…")
-def get_dossier(_classeur: sheets.Classeur, version: int) -> tuple[dict, dict]:
-    reg = dc.Registre(_classeur.tableur)
-    return reg.fiches(), reg.factures()
-
-
-@st.cache_data(ttl=300, show_spinner="Lecture des ventes…")
-def get_ventes(_classeur: sheets.Classeur, version: int) -> tuple:
-    return isa.charger(dc.Registre(_classeur.tableur))
-
-
-def carte(genre: str, tag: str, texte_: str) -> None:
-    st.markdown(f'<div class="carte-info {genre}"><span class="tag-carte">{html.escape(tag)}</span>'
-                f'<p>{html.escape(texte_)}</p></div>', unsafe_allow_html=True)
-
-
-def euros(v: float) -> str:
-    return f"{v:,.2f} €".replace(",", " ").replace(".", ",")
-
-
 if page == "dossier":
     entete("Dossier comptable", AUJOURDHUI)
     barre_contexte()
@@ -1926,8 +1952,9 @@ if page == "dossier":
     fiche_d = dc.fiche_de(fiches_d, nom)
     ventes_e, articles_e, ecr_v, ecr_b, devis_e, fiches_e = (isa.de(x, nom) for x in toutes_isa)
     registre = dc.Registre(classeur.tableur)
+    ss.setdefault("dossier_partie", "factures")  # peut aussi être choisi par un bouton de l'accueil
     partie = st.segmented_control(
-        "Partie", ["factures", "ventes", "fiche", "envoi"], default="factures", key="dossier_partie",
+        "Partie", ["factures", "ventes", "fiche", "envoi"], key="dossier_partie",
         format_func={"factures": "🧾 Factures du mois", "ventes": "📈 Ventes Isanet", "fiche": "🏢 Fiche entreprise",
                      "envoi": "📦 Contrôle et envoi"}.get) or "factures"
 
@@ -2261,7 +2288,7 @@ if page == "dossier":
         en_envoi = sum(1 for d in docs_d if not d.get("id"))
         toutes = [(d, dc.facture(d, saisies_d.get(d["id"]))) for d in docs_d if d.get("id")]
         periodes_d = {dc.periode(d, f) for d, f in toutes} - {None}
-        per_onglet = bu.mois_de_onglet(onglet)
+        per_onglet = PERIODES.get(onglet)
         choix_p = sorted(periodes_d | set(bu.periodes_recentes(12)) | ({per_onglet} if per_onglet else set()),
                          reverse=True)
         defaut_p = per_onglet or choix_p[0]
@@ -2275,7 +2302,7 @@ if page == "dossier":
             st.caption(f"⏳ {pluriel(en_envoi, 'document')} en cours d'envoi : à compléter dans un instant.")
         if sans_mois:
             st.warning(f"{pluriel(sans_mois, 'document')} sans date dans les archives : ajoutez la date dans le nom "
-                       "(onglet Archives, bouton Renommer) pour les retrouver ici.")
+                       "(Classeur › Archives, bouton Renommer) pour les retrouver ici.")
 
         if partie == "factures":
             achats, ventes = dc.totaux(fact, "Achat"), dc.totaux(fact + fact_isa, "Vente")
@@ -2654,7 +2681,7 @@ if page == "saisie":
                     else:
                         ok_j, msg_j = envoyer_doc_salarie(nom, qui, type_j, jour_j, fichier_j)
                         (st.success if ok_j else st.error)(msg_j)
-            st.caption("Retrouvez tous les documents des salariés dans l'onglet Archives › Salariés.")
+            st.caption("Retrouvez tous les documents des salariés dans Classeur › Archives › Salariés.")
 
     with st.expander("Retirer un salarié", icon=":material/person_remove:"):
         st.caption("Vide ses cases de saisie ; les formules du Google Sheet sont conservées.")
@@ -2687,7 +2714,7 @@ if page == "cotis":
     ss.setdefault("cotis_version", 0)
     ss.setdefault("cotis_vides", co.LIGNES_VIDES)
     if not C.COTISATIONS_SHEET:
-        entete("Cotisation salariale", AUJOURDHUI)
+        entete("Cotisations", AUJOURDHUI)
         compte = (C.GOOGLE_INFO or {}).get("client_email", "l'adresse du compte de service")
         st.markdown(
             '<div class="carte-info info"><span class="tag-carte">GOOGLE SHEET NON RELIÉ</span>'
@@ -2702,7 +2729,7 @@ if page == "cotis":
         onglet_c, grille_c = get_simulation(C.COTISATIONS_SHEET, ss["cotis_version"])
         sim = co.analyser(onglet_c, grille_c, ss["cotis_vides"])
     except Exception as err:  # noqa: BLE001
-        entete("Cotisation salariale", AUJOURDHUI)
+        entete("Cotisations", AUJOURDHUI)
         compte = (C.GOOGLE_INFO or {}).get("client_email", "le compte de service")
         texte = str(err)
         if type(err).__name__ == "SpreadsheetNotFound" or not texte.strip():
@@ -2719,13 +2746,13 @@ if page == "cotis":
         st.info(f"Partagez le Google Sheet (bouton Partager, rôle Éditeur) avec : {compte}")
         st.stop()
 
-    entete("Cotisation salariale", sim.titre or AUJOURDHUI)
+    entete("Cotisations", sim.titre or AUJOURDHUI)
     barre_contexte()
     st.caption("Page « Simulation » du Google Sheet des cotisations. Vous pouvez saisir uniquement les cases "
                "sans formule ; les résultats sont recalculés par le Google Sheet après l'enregistrement. "
                "Rien n'est écrit avant « Enregistrer ».")
 
-    # ---- Remplissage depuis l'onglet Tableau (entreprise et mois choisis ci-dessus)
+    # ---- Remplissage depuis le Tableau (entreprise et mois choisis ci-dessus)
     def salaries_du_tableau() -> list[dict]:
         df_s = table.salaries
         def nombre(ligne, col):
@@ -2735,7 +2762,7 @@ if page == "cotis":
                  "jours": nombre(l, C.COL_JOURS), "acompte": nombre(l, C.COL_ACP)}
                 for _, l in df_s.iterrows() if str(l[C.COL_NOM]).strip()]
 
-    periode_c = bu.mois_de_onglet(onglet)
+    periode_c = PERIODES.get(onglet)
     sal_tab = salaries_du_tableau()
     with st.container(border=True, key="cotis_remplir"):
         st.markdown(f"**Remplir avec le Tableau** · {html.escape(nom)} · {html.escape(onglet)}")

@@ -61,6 +61,56 @@ def mois_de_onglet(onglet: str, annee: int | None = None) -> tuple[int, int] | N
     return None
 
 
+def periodes_onglets(onglets: list[str], jour: date | None = None) -> dict[str, tuple[int, int]]:
+    """Mois de chaque onglet : {« BS Novembre »: (2026, 11), …}. Les noms n'ont souvent pas d'année : elle est déduite
+    de l'ordre des onglets, le dernier étant au plus tard le mois prochain (préparé à l'avance)."""
+    jour = jour or date.today()
+    lus = [(o, p[1], bool(re.search(r"\b20\d\d\b", o)), p[0]) for o in onglets if (p := mois_de_onglet(o))]
+    limite = jour.year * 12 + jour.month  # rang (base 0) du mois prochain
+
+    def dernier(mois: int, maxi: int) -> int:
+        """Rang du mois le plus récent portant ce numéro, sans dépasser `maxi`."""
+        return maxi - (maxi - (mois - 1)) % 12
+
+    # du plus récent au plus ancien, en suivant l'ordre du classeur
+    rangs: dict[str, int] = {}
+    suivant = None
+    for o, mois, explicite, annee in reversed(lus):
+        r = annee * 12 + mois - 1 if explicite else dernier(mois, limite if suivant is None else min(limite, suivant - 1))
+        if suivant is not None and not 0 < suivant - r <= 6:  # onglets dans le désordre : chacun pour soi
+            pris = {a_ * 12 + m_ - 1 for _, m_, e_, a_ in lus if e_}
+            for o2, m2, e2, a2 in lus:
+                r2 = a2 * 12 + m2 - 1 if e2 else dernier(m2, limite)
+                while not e2 and r2 in pris:
+                    r2 -= 12
+                rangs[o2] = r2
+            break
+        rangs[o] = suivant = r
+    return {o: (rangs[o] // 12, rangs[o] % 12 + 1) for o, *_ in lus}
+
+
+def mois_a_creer(onglets: list[str], jour: date | None = None) -> tuple[str, str] | None:
+    """(onglet à copier, nom du nouvel onglet) si le mois du calendrier n'a pas encore son onglet, sinon None."""
+    import sheets
+
+    jour = jour or date.today()
+    per = periodes_onglets(onglets, jour)
+    voulu = jour.year * 12 + jour.month - 1
+    rangs = {o: a * 12 + m - 1 for o, (a, m) in per.items()}
+    avant = [o for o, r in rangs.items() if r < voulu]
+    if voulu in rangs.values() or not avant:
+        return None
+    source = max(avant, key=lambda o: rangs[o])
+    nom = source
+    for _ in range(voulu - rangs[source]):
+        nom = sheets.nom_mois_suivant(nom)
+    if "(suite)" in nom:  # mois mal orthographié dans l'onglet copié
+        nom = f"BS {MOIS[jour.month - 1]}"
+    if nom.casefold() in {o.casefold() for o in onglets}:  # même mois, un an plus tôt
+        nom = f"{nom} {jour.year}"
+    return source, nom
+
+
 def texte_pdf(contenu: bytes, pages: int = 2) -> str:
     """Texte des premières pages d'un PDF ('' si illisible ou scanné)."""
     try:
