@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 import time
@@ -16,6 +17,26 @@ from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+
+
+
+def _recharger_si_mis_a_jour() -> None:
+    """Après une mise en ligne, Streamlit relit app.py mais peut garder en mémoire l'ancienne version des autres
+    fichiers. Si un fichier .py a changé, on oublie tous les modules de l'application et ses mémoires."""
+    fichiers = sorted(Path(__file__).resolve().parent.glob("*.py"))
+    empreinte = tuple((f.name, f.stat().st_mtime_ns, f.stat().st_size) for f in fichiers)
+    if getattr(sys, "_rotta_empreinte", None) == empreinte:
+        return
+    sys._rotta_empreinte = empreinte
+    anciens = [f.stem for f in fichiers if f.stem in sys.modules]
+    for m in anciens:
+        sys.modules.pop(m, None)
+    if anciens:
+        st.cache_data.clear()
+        st.cache_resource.clear()
+
+
+_recharger_si_mis_a_jour()
 
 import agent_ia
 import animations
