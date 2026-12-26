@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import re
+import unicodedata
 from datetime import date, datetime, timedelta
 from typing import Any, Callable
 
@@ -30,7 +31,7 @@ CHAMPS_UTILES = ["Forme juridique", "SIRET", "Régime de TVA", "Date de clôture
                  "Expert-comptable"]
 
 MONTANTS = ["HT", "TVA", "TTC"]
-CHAMPS_FACTURE = ["Sens", "Tiers", "N° facture", "Date", "HT", "TVA", "TTC", "Payée", "Notes"]
+CHAMPS_FACTURE = ["Sens", "Tiers", "N° facture", "Date", "HT", "TVA", "TTC", "Payée", "Notes", "TVA récupérable"]
 COLONNES_FACTURE = ["Id", "Entreprise", "Document"] + CHAMPS_FACTURE + ["Modifié le"]
 
 
@@ -246,11 +247,12 @@ def facture(doc: dict, saisie: dict | None) -> dict:
              "Tiers": texte(saisie.get("Tiers")), "N° facture": texte(saisie.get("N° facture")),
              "Date": en_date(saisie.get("Date")), **{m: nombre(saisie.get(m)) for m in MONTANTS},
              "Payée": True if payee == "oui" else False if payee == "non" else None,
-             "Notes": texte(saisie.get("Notes"))}
+             "Notes": texte(saisie.get("Notes")), "TVA récupérable": texte(saisie.get("TVA récupérable"))}
     else:
         f = {"Sens": "Achat", "Tiers": tiers_du_nom(doc.get("nom", "")), "N° facture": "",
              "Date": drive.date_du_nom(doc.get("nom", "")), "HT": None, "TVA": None,
-             "TTC": drive.montant_du_nom(doc.get("nom", "")), "Payée": None, "Notes": ""}
+             "TTC": drive.montant_du_nom(doc.get("nom", "")), "Payée": None, "Notes": "",
+             "TVA récupérable": ""}
     return {"Id": doc.get("id", ""), "Document": doc.get("nom", ""), "Url": doc.get("url", ""), **f}
 
 
@@ -296,11 +298,62 @@ def ligne_a_enregistrer(entreprise: str, f: dict) -> dict:
     return {"Id": f["Id"], "Entreprise": config.canonique(entreprise), "Document": f["Document"], "Sens": f["Sens"],
             "Tiers": texte(f["Tiers"]), "N° facture": texte(f["N° facture"]),
             "Date": f["Date"].isoformat() if f["Date"] else "", **{m: f[m] for m in MONTANTS},
-            "Payée": "" if f["Payée"] is None else "Oui" if f["Payée"] else "Non", "Notes": texte(f["Notes"])}
+            "Payée": "" if f["Payée"] is None else "Oui" if f["Payée"] else "Non", "Notes": texte(f["Notes"]),
+            "TVA récupérable": texte(f.get("TVA récupérable"))}
 
 
 def totaux(factures: list[dict], sens: str) -> dict[str, float]:
     return {m: round(sum(f[m] or 0 for f in factures if f["Sens"] == sens), 2) for m in MONTANTS}
+
+
+# --------------------------------------------------------------------------- TVA des achats
+RECUPERABLE = {"Oui": 1.0, "80 %": 0.8, "Non": 0.0}  # choix de l'utilisateur ; vide = pas encore décidé
+_A_CONFIRMER = (
+    ("Carburant : la part récupérable dépend du véhicule et du carburant",
+     "avia|total|totalenergies|total energies|esso|shell|bp|elan|station|carburant|gazole|gasoil|diesel|essence|sp95|sp98"),
+    ("Véhicule : dépend s'il est utilitaire ou de tourisme",
+     "siligom|norauto|feu vert|speedy|midas|euromaster|garage|pneus?|hertz|europcar|avis|sixt|renault|peugeot|citroen"),
+    ("Logement : souvent non récupérable pour le personnel et le dirigeant",
+     "hotels?|ibis|booking|airbnb|gites?|camping|formule 1|premiere classe|campanile|b&b"),
+    ("Cadeau : récupérable seulement sous conditions", "cadeaux?|fleuriste|parfumerie"))
+
+
+def a_confirmer(f: dict, genre: str = "") -> str:
+    """Pourquoi la TVA de cet achat n'est pas forcément récupérable ('' si rien de particulier)."""
+    t = unicodedata.normalize("NFD", f"{f['Tiers']} {f['Document']} {f['Notes']}".lower())
+    t = "".join(c for c in t if unicodedata.category(c) != "Mn")
+    for raison, mots in _A_CONFIRMER:
+        if re.search(rf"(?<![a-z0-9])(?:{mots})(?![a-z0-9])", t):
+            return raison
+    return "Ticket ou note de frais : une facture au nom de l'entreprise peut être nécessaire" \
+        if cle(genre) in ("ticketdecaisse", "notedefrais") else ""
+
+
+def tva_achats(achats: list[tuple[dict, str]]) -> dict:
+    """TVA des factures d'achat [(facture, type de document)] : retenue (rien à signaler, ou choix de l'utilisateur),
+    à confirmer, exclue. Un doublon possible n'est compté qu'une fois dans « retenue » et va « à confirmer »."""
+    lignes, vues, sans = [], set(), 0
+    for f, genre in achats:
+        if f["Sens"] != "Achat":
+            continue
+        if f["TVA"] is None:
+            sans += 1
+            continue
+        k = (cle(f["Tiers"]), f["Date"], f["TTC"])
+        double = None not in k and bool(k[0]) and k in vues
+        vues.add(k)
+        choix = f.get("TVA récupérable") or ""
+        raison = "" if choix in RECUPERABLE or not f["TVA"] else \
+            "Doublon possible : même fournisseur, même date, même montant" if double else a_confirmer(f, genre)
+        lignes.append({**f, "Raison": raison, "Retenue": 0.0 if raison else round(f["TVA"] * RECUPERABLE.get(choix, 1.0), 2)})
+    par_mois: dict[tuple[int, int], float] = {}
+    for l in lignes:
+        if l["Date"]:
+            m = (l["Date"].year, l["Date"].month)
+            par_mois[m] = round(par_mois.get(m, 0.0) + l["Retenue"], 2)
+    return {"lignes": lignes, "retenue": round(sum(l["Retenue"] for l in lignes), 2),
+            "confirmer": round(sum(l["TVA"] for l in lignes if l["Raison"]), 2),
+            "totale": round(sum(l["TVA"] for l in lignes), 2), "sans": sans, "par_mois": par_mois}
 
 
 # --------------------------------------------------------------------------- contrôle du mois

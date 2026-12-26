@@ -9,7 +9,7 @@ import hashlib
 import hmac
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import time
 import html
 from datetime import date
@@ -50,6 +50,7 @@ import bulletins as bu
 import cotisations as co
 import dossier as dc
 import isanet as isa
+import lecture as lec
 import scan
 import sheets
 
@@ -1325,6 +1326,10 @@ def fenetre_doc_salarie(ent: str, salarie: str) -> None:
         st.error(msg)
 
 
+def genre_doc(d: dict) -> str:
+    return (d.get("description") or "").split(" · ")[0].split("\n")[0]
+
+
 def drive_non_relie() -> None:
     st.markdown(
         '<div class="carte-info info"><span class="tag-carte">GOOGLE DRIVE NON RELIÉ</span>'
@@ -2212,9 +2217,160 @@ if page == "dossier":
     registre = dc.Registre(classeur.tableur)
     ss.setdefault("dossier_partie", "factures")  # peut aussi être choisi par un bouton de l'accueil
     partie = st.segmented_control(
-        "Partie", ["factures", "ventes", "fiche", "envoi"], key="dossier_partie",
-        format_func={"factures": "🧾 Factures du mois", "ventes": "📈 Ventes Isanet", "fiche": "🏢 Fiche entreprise",
+        "Partie", ["factures", "tva", "ventes", "fiche", "envoi"], key="dossier_partie",
+        format_func={"factures": "🧾 Factures du mois", "tva": "💶 TVA des achats", "ventes": "📈 Ventes Isanet", "fiche": "🏢 Fiche entreprise",
                      "envoi": "📦 Contrôle et envoi"}.get) or "factures"
+
+    def vue_tva_achats(toutes_f: list[tuple[dict, dict]]) -> None:
+        """TVA récupérable d'après les factures d'achat des Archives : calcul, lecture automatique, choix par facture."""
+        def annee_de(d, f):
+            p = dc.periode(d, f)
+            return p[0] if p else None
+        annees_f = sorted({a for d, f in toutes_f if (a := annee_de(d, f))}, reverse=True) or [date.today().year]
+        ss.setdefault(f"tva_annee_{nom}", annees_f[0])
+        if ss[f"tva_annee_{nom}"] not in annees_f:
+            ss[f"tva_annee_{nom}"] = annees_f[0]
+        an_f = st.segmented_control("Année", annees_f, key=f"tva_annee_{nom}", required=True)
+        achats_f = [(d, f) for d, f in toutes_f if f["Sens"] == "Achat" and annee_de(d, f) == an_f]
+        r_t = dc.tva_achats([(f, genre_doc(d)) for d, f in achats_f])
+        c = st.columns(3)
+        c[0].metric("TVA récupérable estimée", euros(r_t["retenue"]))
+        c[1].metric("À confirmer", euros(r_t["confirmer"]), help="Carburant, véhicules, logement, tickets, doublons : la règle "
+                                                                 "dépend du cas. Pas compté dans l'estimation.")
+        c[2].metric("Achats sans TVA connue", f"{r_t['sans']} / {len(achats_f)}")
+        if not achats_f:
+            st.info(f"Aucune facture d'achat de {nom} dans les Archives pour {an_f}.", icon=":material/receipt_long:")
+            return
+
+        # --- lecture automatique
+        lues = ss.setdefault("tva_lue", {})  # identifiant du document -> montants lus, en attente de validation
+        a_lire = [(d, f) for d, f in achats_f if f["TVA"] is None and d["id"] not in lues]
+        section("Lire la TVA dans les factures")
+        if not lec.ocr_disponible():
+            st.warning("La lecture des photos n'est pas encore installée sur le serveur : seuls les PDF avec du texte seront "
+                       "lus. Dans Streamlit, faites « Reboot app » une fois.")
+        lot = a_lire[:12]
+        if a_lire:
+            st.caption("ROTTA ouvre chaque document et y cherche HT, TVA et TTC. Tout se passe dans l'application : rien n'est "
+                       "envoyé à une IA. Vous vérifiez avant d'enregistrer.")
+            if st.button(f"Lire {pluriel(len(lot), 'facture')}" + (f" sur {len(a_lire)}" if len(a_lire) > len(lot) else ""),
+                         type="primary", icon=":material/document_scanner:", width="stretch", key="tva_lire"):
+                barre = st.progress(0.0, "Lecture en cours…")
+
+                def lire_un(d, f):
+                    try:
+                        return lec.lire(drive.lire(C.DRIVE_URL, C.DRIVE_JETON, d["id"])[2], f["TTC"])
+                    except drive.ErreurDrive as err:
+                        return {"HT": None, "TVA": None, "TTC": f["TTC"], "etat": lec.NON_LU, "detail": str(err)}
+                with ThreadPoolExecutor(2) as pool:
+                    futurs = {pool.submit(lire_un, d, f): d["id"] for d, f in lot}
+                    for n_, fut in enumerate(as_completed(futurs), start=1):
+                        try:
+                            lues[futurs[fut]] = fut.result()
+                        except Exception:  # noqa: BLE001 - un document illisible n'arrête pas les autres
+                            lues[futurs[fut]] = {"HT": None, "TVA": None, "TTC": None, "etat": lec.NON_LU,
+                                                 "detail": "Document illisible."}
+                        barre.progress(n_ / len(lot), f"{n_} sur {len(lot)}")
+                st.rerun()
+        elif r_t["sans"] == 0:
+            st.caption("La TVA de toutes ces factures est connue.")
+
+        attente = [(d, f, lues[d["id"]]) for d, f in achats_f if f["TVA"] is None and d["id"] in lues]
+        if attente:
+            attente.sort(key=lambda x: ([lec.A_VERIFIER, lec.SUR, lec.NON_LU].index(x[2]["etat"]), x[1]["Tiers"].casefold()))
+            nb_e = {e: sum(1 for x in attente if x[2]["etat"] == e) for e in (lec.SUR, lec.A_VERIFIER, lec.NON_LU)}
+            st.markdown(f"**À valider : {len(attente)}** · " + " · ".join(f"{n_} {e}" for e, n_ in nb_e.items() if n_))
+            st.caption("Seules les lignes cochées sont enregistrées. Celles à vérifier ne sont pas cochées : ouvrez le document, "
+                       "corrigez si besoin (deux touchers sur la case), puis cochez.")
+            tab_v = pd.DataFrame([{
+                "Garder": l["etat"] == lec.SUR, "Tiers": f["Tiers"], "TVA": l["TVA"],
+                "TTC": l["TTC"] if l["TTC"] is not None else f["TTC"], "HT": l["HT"], "Lecture": l["etat"],
+                "Voir": f["Url"] or None, "Date": f["Date"], "Détail": l["detail"]} for d, f, l in attente])
+            tab_v["Date"] = pd.to_datetime(tab_v["Date"])
+            for m_ in dc.MONTANTS:
+                tab_v[m_] = pd.to_numeric(tab_v[m_], errors="coerce").astype(float)
+            ed_v = st.data_editor(
+                tab_v, hide_index=True, num_rows="fixed", width="stretch", disabled=["Lecture", "Voir", "Détail"],
+                key="tva_val_" + hashlib.sha1("|".join(d["id"] for d, *_ in attente).encode()).hexdigest()[:12],
+                column_config={
+                    "Garder": st.column_config.CheckboxColumn("Garder", width="small"),
+                    "Tiers": st.column_config.TextColumn("Fournisseur"),
+                    **{m_: st.column_config.NumberColumn(m_, format="%.2f €", step=0.01) for m_ in dc.MONTANTS},
+                    "Voir": st.column_config.LinkColumn("Voir", display_text="Ouvrir", width="small"),
+                    "Date": st.column_config.DateColumn("Date", format="DD/MM/YYYY")})
+            gardees, refus = [], []
+            for i, (d, f, _) in enumerate(attente):
+                r_ = ed_v.iloc[i]
+                if not bool(r_["Garder"]):
+                    continue
+                neuf = dc.completer({**f, "Tiers": dc.texte(r_["Tiers"]), "Date": dc.en_date(r_["Date"]),
+                                     **{m_: dc.nombre(r_[m_]) for m_ in dc.MONTANTS}})
+                (refus if neuf["TVA"] is None or dc.ecart(neuf) else gardees).append(neuf)
+            if refus:
+                st.warning("Pas enregistrées, car la TVA manque ou HT + TVA ne donne pas le TTC : "
+                           + ", ".join(f["Tiers"] or f["Document"] for f in refus[:6]))
+            b1, b2 = st.columns([3, 2])
+            if b1.button(f"Enregistrer {pluriel(len(gardees), 'facture')}", type="primary", icon=":material/save:",
+                         width="stretch", disabled=not gardees, key="tva_enr"):
+                try:
+                    with st.spinner("Enregistrement…"):
+                        registre.enregistrer_factures([dc.ligne_a_enregistrer(nom, f) for f in gardees])
+                except Exception as err:  # noqa: BLE001
+                    st.error(f"Enregistrement impossible : {err}")
+                else:
+                    for f in gardees:
+                        lues.pop(f["Id"], None)
+                    ss["dossier_version"] += 1
+                    ss["dossier_ok"] = f"TVA enregistrée pour {pluriel(len(gardees), 'facture')}."
+                    st.rerun()
+            if b2.button("Relire ces documents", icon=":material/refresh:", width="stretch", key="tva_relire"):
+                for d, *_ in attente:
+                    lues.pop(d["id"], None)
+                st.rerun()
+
+        # --- résultat
+        if r_t["lignes"]:
+            section(f"TVA récupérable estimée · {an_f}")
+            st.dataframe(pd.DataFrame([{
+                "Période": bu.libelle((an_f, m_)), "TVA récupérable": r_t["par_mois"][(an_f, m_)],
+                "À confirmer": round(sum(l["TVA"] for l in r_t["lignes"] if l["Raison"] and l["Date"]
+                                         and l["Date"].month == m_), 2)}
+                for m_ in range(1, 13) if (an_f, m_) in r_t["par_mois"]]), hide_index=True, width="stretch",
+                column_config={x: st.column_config.NumberColumn(x, format="euro") for x in ("TVA récupérable", "À confirmer")})
+            if sans_date := sum(1 for l in r_t["lignes"] if not l["Date"]):
+                st.caption(f"{pluriel(sans_date, 'facture')} sans date : comptée(s) dans le total, pas dans un mois.")
+            with st.expander(f"Choisir facture par facture ({len(r_t['lignes'])})", icon=":material/rule:",
+                             expanded=bool(r_t["confirmer"])):
+                st.caption("Oui : toute la TVA. 80 % : en partie. Non : rien. Vide : ROTTA la compte, sauf s'il y a une raison "
+                           "de vérifier. Remplissez d'après la réponse du cabinet.")
+                lignes_c = sorted(r_t["lignes"], key=lambda l: (not l["Raison"], l["Tiers"].casefold()))
+                tab_c = pd.DataFrame([{"Fournisseur": l["Tiers"], "TVA": l["TVA"], "Récupérable": l["TVA récupérable"] or None,
+                                       "À vérifier": l["Raison"], "Date": l["Date"], "Voir": l["Url"] or None} for l in lignes_c])
+                tab_c["Date"] = pd.to_datetime(tab_c["Date"])
+                ed_c = st.data_editor(
+                    tab_c, hide_index=True, num_rows="fixed", width="stretch",
+                    key=f"tva_choix_{nom}_{an_f}_{v_d}", disabled=["Fournisseur", "TVA", "À vérifier", "Date", "Voir"],
+                    column_config={
+                        "TVA": st.column_config.NumberColumn("TVA", format="%.2f €"),
+                        "Récupérable": st.column_config.SelectboxColumn("Récupérable", options=list(dc.RECUPERABLE)),
+                        "Date": st.column_config.DateColumn("Date", format="DD/MM/YYYY"),
+                        "Voir": st.column_config.LinkColumn("Voir", display_text="Ouvrir", width="small")})
+                changes = [{**l, "TVA récupérable": x} for l, x in zip(lignes_c, map(dc.texte, ed_c["Récupérable"]))
+                           if x != l["TVA récupérable"]]
+                if st.button(f"Enregistrer {pluriel(len(changes), 'choix').replace('choixs', 'choix')}", type="primary",
+                             icon=":material/save:", width="stretch", disabled=not changes, key="tva_choix_enr"):
+                    try:
+                        with st.spinner("Enregistrement…"):
+                            registre.enregistrer_factures([dc.ligne_a_enregistrer(nom, l) for l in changes])
+                    except Exception as err:  # noqa: BLE001
+                        st.error(f"Enregistrement impossible : {err}")
+                    else:
+                        ss["dossier_version"] += 1
+                        ss["dossier_ok"] = "Choix enregistrés."
+                        st.rerun()
+        carte("info", "ESTIMATION, PAS UNE DÉCLARATION",
+              "Le mois est celui de la date de la facture. Pour des services, la TVA se récupère en principe quand la facture est "
+              "payée. Le cabinet confirme ce qui est récupérable et pour quel mois.")
 
     if partie == "fiche":
         remplis = sum(1 for c in dc.CHAMPS_UTILES if fiche_d[c])
@@ -2419,20 +2575,30 @@ if page == "dossier":
                              x_label="", y_label="€ de TVA", height=260)
                 with st.expander("Voir les montants", icon=":material/table_rows:"):
                     st.dataframe(tab_t[["Période", *series]], hide_index=True, width="stretch", column_config=EUR_V(*series))
-                achats_t = [f for f in saisies_d.values() if config.meme_entreprise(dc.texte(f.get("Entreprise")), nom)
-                            and sheets.cle(dc.texte(f.get("Sens"))) != "vente" and (j_ := dc.en_date(f.get("Date")))
-                            and j_.year in annees_tva and dc.nombre(f.get("TVA"))]
-                tva_ach = sum(dc.nombre(f.get("TVA")) for f in achats_t)
+                docs_t = None
+                if C.DRIVE_URL and C.DRIVE_JETON:
+                    try:  # sans attendre le Drive
+                        docs_t = deja_lu("docs", nom)
+                    except drive.ErreurDrive:
+                        pass
+                if docs_t is not None:
+                    paires_t = [(dc.facture(d, saisies_d.get(d["id"])), genre_doc(d)) for d in docs_t.get("fichiers", [])
+                                if d.get("id") and d.get("axe", "factures") == "factures"]
+                else:
+                    paires_t = [(dc.facture({"id": i_, "nom": dc.texte(x.get("Document"))}, x), "") for i_, x in saisies_d.items()
+                                if config.meme_entreprise(dc.texte(x.get("Entreprise")), nom)]
+                calcul_t = dc.tva_achats([(f, g_) for f, g_ in paires_t if f["Date"] and f["Date"].year in annees_tva])
+                tva_ach, connus_t = calcul_t["retenue"], len(calcul_t["lignes"])
                 section("Achats et reste estimé")
                 c = st.columns(3)
                 c[0].metric("TVA encaissée" if ecr_b else "TVA facturée", euros(encaissee_v if ecr_b else k_v["tva"]))
-                c[1].metric("TVA des achats saisis", euros(tva_ach), help="Factures d'achat complétées dans « Factures du mois ».")
-                c[2].metric("Différence", euros((encaissee_v if ecr_b else k_v["tva"]) - tva_ach) if achats_t else "—",
+                c[1].metric("TVA récupérable estimée", euros(tva_ach), help="Le détail est dans la partie « TVA des achats ».")
+                c[2].metric("Différence", euros((encaissee_v if ecr_b else k_v["tva"]) - tva_ach) if connus_t else "—",
                             help="Se calcule dès qu'une TVA d'achat est saisie.")
                 carte("info", "CE N'EST PAS UNE DÉCLARATION",
-                      (f"Seulement {pluriel(len(achats_t), 'achat')} avec TVA saisi{'s' if len(achats_t) > 1 else ''} : la "
-                       "différence est trop haute tant qu'il en manque. " if achats_t else
-                       "Aucun achat avec TVA n'est saisi : le reste à payer ne peut pas être estimé. ")
+                      (f"{pluriel(connus_t, 'achat')} avec une TVA connue, {calcul_t['sans']} sans, et "
+                       f"{euros(calcul_t['confirmer'])} de TVA à confirmer, pas encore déduits. " if connus_t else
+                       "Aucune TVA d'achat n'est connue : ouvrez « TVA des achats » pour la lire dans vos factures. ")
                       + "Pour des services, la TVA est en principe due quand le client paie, sauf option « débits ». Le cabinet "
                         "confirme la règle suivie et les montants à déclarer.")
                 reduits = [l for l in taux_v if l["_taux"] and l["_taux"] < 20]
@@ -2537,8 +2703,9 @@ if page == "dossier":
         choix_p = sorted(periodes_d | set(bu.periodes_recentes(12)) | ({per_onglet} if per_onglet else set()),
                          reverse=True)
         defaut_p = per_onglet or choix_p[0]
-        per = st.selectbox("Mois du dossier", choix_p, index=choix_p.index(defaut_p), format_func=bu.libelle,
-                           key=f"dossier_mois_{nom}_{onglet}")
+        per = defaut_p if partie == "tva" else st.selectbox(
+            "Mois du dossier", choix_p, index=choix_p.index(defaut_p), format_func=bu.libelle,
+            key=f"dossier_mois_{nom}_{onglet}")
         fact = sorted((f for d, f in toutes if dc.periode(d, f) == per),
                       key=lambda f: (f["Date"] or date.max, f["Tiers"].casefold()))
         fact_isa = isa.sans_doublon(fact, isa.en_factures(ventes_e, per))
@@ -2549,7 +2716,9 @@ if page == "dossier":
             st.warning(f"{pluriel(sans_mois, 'document')} sans date dans les archives : ajoutez la date dans le nom "
                        "(Classeur › Archives, bouton Renommer) pour les retrouver ici.")
 
-        if partie == "factures":
+        if partie == "tva":
+            vue_tva_achats(toutes)
+        elif partie == "factures":
             achats, ventes = dc.totaux(fact, "Achat"), dc.totaux(fact + fact_isa, "Vente")
             k = st.columns(4)
             k[0].metric("Factures", len(fact))
