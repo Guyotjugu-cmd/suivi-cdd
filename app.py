@@ -2286,7 +2286,8 @@ if page == "dossier":
             tab_v = pd.DataFrame([{
                 "Garder": l["etat"] == lec.SUR, "Sans TVA": l["etat"] == lec.RELEVE, "Tiers": f["Tiers"], "TVA": l["TVA"],
                 "TTC": l["TTC"] if l["TTC"] is not None else f["TTC"], "HT": l["HT"], "Lecture": l["etat"],
-                "Voir": f["Url"] or None, "Date": f["Date"], "Détail": l["detail"]} for d, f, l in attente])
+                "Voir": f["Url"] or None, "Date": f["Date"],
+                "Détail": (f"{l['nature']} · " if l.get("nature") else "") + l["detail"]} for d, f, l in attente])
             tab_v["Date"] = pd.to_datetime(tab_v["Date"])
             for m_ in dc.MONTANTS:
                 tab_v[m_] = pd.to_numeric(tab_v[m_], errors="coerce").astype(float)
@@ -2294,15 +2295,17 @@ if page == "dossier":
                 tab_v, hide_index=True, num_rows="fixed", width="stretch", disabled=["Lecture", "Voir", "Détail"],
                 key=f"tva_val_{ss.setdefault('tva_val_n', 0)}_" + hashlib.sha1("|".join(d["id"] for d, *_ in attente).encode()).hexdigest()[:12],
                 column_config={
-                    "Garder": st.column_config.CheckboxColumn("Garder", width="small"),
-                    "Sans TVA": st.column_config.CheckboxColumn("Sans TVA", width="small"),
+                    "Garder": st.column_config.CheckboxColumn("Garder", width=105),
+                    "Sans TVA": st.column_config.CheckboxColumn("Sans TVA", width=120),
                     "Tiers": st.column_config.TextColumn("Fournisseur"),
                     **{m_: st.column_config.NumberColumn(m_, format="%.2f €", step=0.01) for m_ in dc.MONTANTS},
                     "Voir": st.column_config.LinkColumn("Voir", display_text="Ouvrir", width="small"),
                     "Date": st.column_config.DateColumn("Date", format="DD/MM/YYYY")})
             gardees, refus = [], []
-            for i, (d, f, _) in enumerate(attente):
+            for i, (d, f, l) in enumerate(attente):
                 r_ = ed_v.iloc[i]
+                if l.get("nature") and l["nature"].casefold() not in f["Notes"].casefold():
+                    f = {**f, "Notes": f"{l['nature']} · {f['Notes']}".strip(" ·")}  # sert à « À confirmer »
                 if bool(r_["Sans TVA"]):
                     total_ = dc.nombre(r_["TTC"])
                     gardees.append({**f, "Tiers": dc.texte(r_["Tiers"]), "Date": dc.en_date(r_["Date"]), "HT": total_, "TVA": 0.0,
@@ -2313,9 +2316,26 @@ if page == "dossier":
                 neuf = dc.completer({**f, "Tiers": dc.texte(r_["Tiers"]), "Date": dc.en_date(r_["Date"]),
                                      **{m_: dc.nombre(r_[m_]) for m_ in dc.MONTANTS}})
                 (refus if neuf["TVA"] is None or dc.ecart(neuf) else gardees).append(neuf)
-            if refus:
-                st.warning("Pas enregistrées, car la TVA manque ou HT + TVA ne donne pas le TTC : "
-                           + ", ".join(f["Tiers"] or f["Document"] for f in refus[:6]))
+            corrigees = []
+            for f in refus:
+                qui = f["Tiers"] or f["Document"]
+                if juste := lec.corriger(*(f[m_] for m_ in dc.MONTANTS)):
+                    corrigees.append({**f, **dict(zip(dc.MONTANTS, juste[:3]))})
+                    faux = next(m_ for m_, x in zip(dc.MONTANTS, juste) if abs(x - f[m_]) > 0.021)
+                    bon = euros(corrigees[-1][faux])
+                    st.warning(f"**{html.escape(qui)}** : {faux} {euros(f[faux])} ne va pas avec les deux autres montants. Avec "
+                               f"un taux de {juste[3]:g} %, ce serait **{bon}**. Un chiffre est peut-être effacé sur le "
+                               "document.".replace(".5 %", ",5 %"), icon=":material/calculate:")
+                elif f["TVA"] is None:
+                    st.warning(f"**{html.escape(qui)}** : écrivez la TVA, ou cochez « Sans TVA ».")
+                else:
+                    st.warning(f"**{html.escape(qui)}** : HT {euros(f['HT'])} + TVA {euros(f['TVA'])} = "
+                               f"{euros(f['HT'] + f['TVA'])}, et non {euros(f['TTC'])}. Vérifiez les trois montants.")
+            if corrigees:
+                corrige_ok = st.checkbox(f"Oui, corriger {pluriel(len(corrigees), 'montant')} comme proposé ci-dessus",
+                                         key="tva_corriger_" + "_".join(f["Id"][-6:] for f in corrigees))
+                if corrige_ok:
+                    gardees += corrigees
             b1, b2 = st.columns([3, 2])
             if b1.button(f"Enregistrer {pluriel(len(gardees), 'facture')}", type="primary", icon=":material/save:",
                          width="stretch", disabled=not gardees, key="tva_enr"):

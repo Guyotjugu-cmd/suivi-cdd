@@ -16,7 +16,8 @@ import unicodedata
 
 from PIL import Image, ImageOps
 
-TAUX = (20.0, 10.0, 5.5, 2.1)
+TAUX = (20.0, 10.0, 5.5)
+TAUX_RARE = 2.1  # presse, médicaments : accepté seulement s'il est écrit sur le document
 LARGEUR_LECTURE = 1700  # pixels : environ 200 points par pouce pour une page A4
 HAUTEUR_MAX = 7000  # ticket très long
 PAGES_MAX = 3  # photos et scans ; les PDF avec du texte sont lus en entier (PAGES_TEXTE)
@@ -29,6 +30,7 @@ _LIGNE_TTC = re.compile(r"\bt\W?t\W?c\b|a payer|a regler|montant du\b|total eur|
 _LIGNE_HT = re.compile(r"\bh\W?t\b|hors taxe|\bbase\b")
 _LIGNE_TVA = re.compile(r"t\W?v\W?a\b")
 _RELEVE = re.compile(r"releve de (?:votre )?compte|releve d'operations|ancien solde|nouveau solde|solde (?:crediteur|debiteur)|extrait de compte")
+_CARBURANT = re.compile(r"\bpompe\b|gazole|gasoil|sans plomb|\bsp ?9[58]\b|carburant|\be85\b")
 _MOTS = re.compile(r"total|tva|ttc|eur|montant|facture|date|\d+[.,]\d\d")
 
 
@@ -128,7 +130,14 @@ def _images(contenu: bytes) -> list[Image.Image]:
 
 
 def lire(contenu: bytes, ttc: float | None = None) -> dict:
-    """{HT, TVA, TTC, etat, detail} d'un document. `ttc` : montant déjà connu (nom du fichier), pour contrôler."""
+    """{HT, TVA, TTC, etat, detail, nature} d'un document. `ttc` : montant déjà connu (nom du fichier), pour contrôler.
+    `nature` : « Carburant » si le document le dit, car sa TVA suit des règles particulières."""
+    textes: list[str] = []
+    r = _lire(contenu, ttc, textes)
+    return {**r, "nature": "Carburant" if _CARBURANT.search(_simple(" ".join(textes))) else ""}
+
+
+def _lire(contenu: bytes, ttc: float | None, textes: list[str]) -> dict:
     meilleur = _vide("Montants non trouvés.", ttc)
 
     def mieux(r: dict) -> bool:
@@ -143,6 +152,7 @@ def lire(contenu: bytes, ttc: float | None = None) -> dict:
             t = _texte_en_lignes(contenu)
         except Exception:  # noqa: BLE001 - PDF abîmé : on essaiera comme une image
             t = ""
+        textes.append(t)
         if len(_MONTANT.findall(t)) >= 2 and mieux(montants(t, ttc)):
             return meilleur
     if not ocr_disponible():
@@ -152,7 +162,6 @@ def lire(contenu: bytes, ttc: float | None = None) -> dict:
     except Exception:  # noqa: BLE001 - document abîmé ou protégé
         return _vide("Document illisible.", ttc)
     # du plus simple au plus poussé : on s'arrête dès que le calcul tombe juste
-    textes = []
     for etape, (mode, prepare) in enumerate((("4", None), ("6", None), ("4", _sans_ombre), ("6", _sans_ombre))):
         t = "\n".join(_tesseract(prepare(i) if prepare else i, "-l", "fra", "--psm", mode) for i in images)
         if etape == 0 and len(_MOTS.findall(_simple(t))) < 6:
@@ -162,7 +171,7 @@ def lire(contenu: bytes, ttc: float | None = None) -> dict:
         if mieux(montants(t, ttc)):
             return meilleur
     mieux(montants("\n".join(textes), ttc))  # un montant raté par une lecture est souvent vu par une autre
-    if meilleur["etat"] == SUR:
+    if meilleur["etat"] == SUR and ttc is None:  # sans TTC connu pour contrôler, on reste prudent
         meilleur = {**meilleur, "etat": A_VERIFIER, "detail": "Lecture difficile : comparez avec le document."}
     return meilleur
 
@@ -184,8 +193,19 @@ def _centimes(ligne: str) -> set[int]:
     return out - {0}
 
 
-def _taux_de(ht: int, tva: int, marge: int = 1) -> float | None:
-    return next((t for t in TAUX if abs(ht * t / 100 - tva) <= marge + 0.5), None)
+def corriger(ht: float | None, tva: float | None, ttc: float | None) -> tuple[float, float, float, float] | None:
+    """(HT, TVA, TTC, taux) quand deux des trois montants vont ensemble avec un vrai taux et que le troisième est faux.
+    None si rien, ou plusieurs corrections, sont possibles."""
+    if None in (ht, tva, ttc):
+        return None
+    h, v, t = (round(x * 100) for x in (ht, tva, ttc))
+    pistes = {(h, t - h, t), (h, v, h + v), (t - v, v, t)}
+    bons = [(p, x) for p in pistes if p[0] > 0 and p[1] >= 5 and (x := _taux_de(p[0], p[1]))]
+    return (*(x / 100 for x in bons[0][0]), bons[0][1]) if len(bons) == 1 else None
+
+
+def _taux_de(ht: int, tva: int, marge: int = 1, taux: tuple = TAUX) -> float | None:
+    return next((t for t in taux if abs(ht * t / 100 - tva) <= marge + 0.5), None)
 
 
 def montants(texte: str, ttc: float | None = None) -> dict:
@@ -199,6 +219,11 @@ def montants(texte: str, ttc: float | None = None) -> dict:
         return set().union(set(), *(v for l, v in par_ligne if motif.search(l)))
     valeurs = set().union(set(), *(v for _, v in par_ligne))
     attendu = round(ttc * 100) if ttc else None
+    ecrits = {float(x.replace(",", ".")) for x in re.findall(r"(?<![\d.,])(\d{1,2}(?:[.,]\d{1,2})?)\s?%", tout)}
+    for l in lignes:  # ticket : le « % » est souvent mal imprimé, « TVA 20.00 5 »
+        if m := re.search(r"t\W?v\W?a\b\D{0,6}(20|10|5)\s?[.,]?\s?(00|50)\b(?![.,]\d)", l):
+            ecrits |= {float(f"{m[1]}.{m[2]}")} & set(TAUX)
+    taux = TAUX + ((TAUX_RARE,) if TAUX_RARE in ecrits else ())
     if _RELEVE.search(tout):
         return _vide("Ce document est un relevé, pas une facture.", ttc, RELEVE)
     if not valeurs:
@@ -207,9 +232,9 @@ def montants(texte: str, ttc: float | None = None) -> dict:
     l_pct = {v for l, vs in par_ligne if "%" in l for v in vs}
 
     # (HT, TVA, taux) dont le calcul tombe juste, lus en HT + TVA ou en TTC + TVA
-    couples = {(ht, tva, t) for ht in valeurs for t in TAUX
+    couples = {(ht, tva, t) for ht in valeurs for t in taux
                for tva in {round(ht * t / 100) + d for d in (-1, 0, 1)} & valeurs if tva >= 5}
-    couples |= {(brut - tva, tva, t) for brut in valeurs for t in TAUX
+    couples |= {(brut - tva, tva, t) for brut in valeurs for t in taux
                 for tva in {round(brut * t / (100 + t)) + d for d in (-1, 0, 1)} & (l_tva | l_pct) if tva >= 5}
     tva_justes = {c[1] for c in couples}
 
@@ -229,7 +254,9 @@ def montants(texte: str, ttc: float | None = None) -> dict:
                         if h in valeurs:
                             # une partie peut être à 0 % (taxe de séjour, consigne) : la TVA se vérifie alors sur sa propre base
                             etiquettes = tva in l_tva and h in l_ht and (total in l_ttc or total == attendu)
-                            proposer(ht, tva, total, bool(_taux_de(ht, tva, 3)) or (tva in tva_justes and tva in l_tva) or etiquettes)
+                            if tva not in l_tva and not _taux_de(ht, tva, 3, taux):
+                                break  # ex. des frais de port : la somme est juste, mais rien ne dit que c'est la TVA
+                            proposer(ht, tva, total, bool(_taux_de(ht, tva, 3, taux)) or (tva in tva_justes and tva in l_tva) or etiquettes)
                             break
     for ht, tva, _ in couples:  # ticket : le HT ou le total de la ligne manque
         if ht + tva in totaux:
@@ -250,7 +277,7 @@ def montants(texte: str, ttc: float | None = None) -> dict:
     for l, vs in par_ligne:
         for m in re.finditer(r"(\d{1,2}(?:[.,]\d{1,2})?)\s?%", l):
             t = float(m[1].replace(",", "."))
-            if t in TAUX:
+            if t in taux:
                 dans = {c[1] for c in couples if c[2] == t and c[1] in vs and (c[0] in vs or c[0] + c[1] in vs)}
                 if not dans and _LIGNE_TVA.search(l) and len(_MONTANT.findall(l)) == 1:
                     dans = {max(vs)} if vs else set()
@@ -260,6 +287,15 @@ def montants(texte: str, ttc: float | None = None) -> dict:
     tva_lue = sum(par_taux.values())
     explicable = tva_lue and sum(round(v * (100 + t) / t) for t, v in par_taux.items()) <= total_lu + 5
 
+    # TVA mal imprimée ou mal lue : le HT et le TTC vont ensemble, avec le taux écrit sur le document
+    if total_lu and not any(x[2] == total_lu and n >= 100 for x, n in sols.items()):
+        effaces = {(ht, total_lu - ht) for ht in valeurs for t in taux if t in ecrits and ht < total_lu
+                   and _taux_de(ht, total_lu - ht, 1, (t,))}
+        if len(effaces) == 1:
+            ht, tva = effaces.pop()
+            return rendre((ht, tva, total_lu), SUR if attendu and ecrits & set(taux) and l_tva else A_VERIFIER,
+                          "TVA illisible, calculée avec le HT, le TTC et le taux.")
+
     if sols:
         s = max(sols, key=lambda x: (x[2] == attendu, sols[x] >= 100 and x[2] in l_ttc, sols[x], x[2], x[1]))
         rivales = {x[1] for x in sols if x[2] == s[2] and sols[x] >= sols[s]}
@@ -267,12 +303,20 @@ def montants(texte: str, ttc: float | None = None) -> dict:
             return rendre((total_lu - tva_lue, tva_lue, total_lu), A_VERIFIER, "TVA lue, mais une partie du total semble sans TVA.")
         if attendu is not None and s[2] != attendu:
             return rendre(s, A_VERIFIER, f"Le nom du document indique {f'{ttc:.2f}'.replace('.', ',')} €.")
-        fiable = sols[s] >= 100 and len(rivales) == 1 and (s[2] == attendu or (s[2] in l_ttc and s[2] == max(l_ttc)))
+        complet = {s[0], s[1], s[2]} <= valeurs and s[1] in l_tva and s[2] == max(valeurs) and bool(_taux_de(s[0], s[1], 1, taux))
+        fiable = sols[s] >= 100 and len(rivales) == 1 and (
+            s[2] == attendu or (s[2] in l_ttc and s[2] == max(l_ttc)) or complet)
         return rendre(s, SUR if fiable else A_VERIFIER,
                       ("Correspond au TTC du nom du document." if attendu else "HT + TVA = TTC sur le document.") if fiable
                       else "Plusieurs lectures possibles : comparez avec le document.")
     if explicable:
         return rendre((total_lu - tva_lue, tva_lue, total_lu), A_VERIFIER, "TVA lue, mais une partie du total semble sans TVA.")
+    ecrits &= set(taux)
+    if total_lu and len(ecrits) == 1:
+        t = next(iter(ecrits))
+        tva = round(total_lu * t / (100 + t))
+        return rendre((total_lu - tva, tva, total_lu), A_VERIFIER,
+                      f"TVA mal lue : calculée avec le TTC et le taux de {t:g} %.".replace("5.5 %", "5,5 %"))
     total = attendu or max(l_ttc, default=None)
     if _SANS_TVA.search(tout):
         if total:
