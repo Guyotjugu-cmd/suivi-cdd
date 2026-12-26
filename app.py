@@ -1874,7 +1874,7 @@ def get_dossier(_classeur: sheets.Classeur, version: int) -> tuple[dict, dict]:
 
 
 @st.cache_data(ttl=300, show_spinner="Lecture des ventes…")
-def get_ventes(_classeur: sheets.Classeur, version: int) -> tuple[list[dict], list[dict]]:
+def get_ventes(_classeur: sheets.Classeur, version: int) -> tuple:
     return isa.charger(dc.Registre(_classeur.tableur))
 
 
@@ -1896,12 +1896,12 @@ if page == "dossier":
     v_d = ss["dossier_version"]
     try:
         fiches_d, saisies_d = get_dossier(classeur, v_d)
-        toutes_ventes, tous_articles = get_ventes(classeur, v_d)
+        toutes_isa = get_ventes(classeur, v_d)
     except Exception as err:  # noqa: BLE001
         st.error(f"Lecture du dossier comptable impossible : {err}")
         st.stop()
     fiche_d = dc.fiche_de(fiches_d, nom)
-    ventes_e, articles_e = isa.de(toutes_ventes, nom), isa.de(tous_articles, nom)
+    ventes_e, articles_e, ecr_v, ecr_b = (isa.de(x, nom) for x in toutes_isa)
     registre = dc.Registre(classeur.tableur)
     partie = st.segmented_control(
         "Partie", ["factures", "ventes", "fiche", "envoi"], default="factures", key="dossier_partie",
@@ -1982,6 +1982,13 @@ if page == "dossier":
                     c[2].metric("Facturé TTC", euros(k_i["ttc"]))
                     st.caption("Comparez avec « Totaux » dans le Dashboard d'Isanet, sur la même période : "
                                f"les montants doivent être proches. {pluriel(len(imp['articles']), 'ligne')} d'articles.")
+                    if imp["ecr_banque"]:
+                        regl_i = isa.reglements(imp["ecr_banque"])
+                        st.caption(f"{pluriel(len(regl_i), 'règlement')} pour {euros(sum(x['Montant'] for x in regl_i))} : à "
+                                   "comparer avec « Règlements · Ventes » dans Isanet.")
+                    if des := isa.desequilibres(imp["ecr_ventes"]) + isa.desequilibres(imp["ecr_banque"]):
+                        st.warning(f"{pluriel(len(des), 'facture')} avec un débit différent du crédit dans les pages "
+                                   "comptables, à signaler au cabinet : " + ", ".join(des[:8]))
                     hors = len(imp["ventes"]) - k_i["nb"]
                     if imp["sans_numero"] or hors:
                         st.info(f"Hors des totaux : {imp['sans_numero']} sans numéro (non importées) et {hors} en "
@@ -2030,7 +2037,7 @@ if page == "dossier":
                 carte("ok" if diff_v >= 0 else "warning", f"ÉVOLUTION AU {ev[2]:%d/%m}",
                       f"{ind.fmt_eur(ev[0], 0)} HT, contre {ind.fmt_eur(ev[1], 0)} sur la même période en {an_v - 1} "
                       f"({diff_v:+.0f} %).")
-            o_v = st.tabs(["Vue d'ensemble", "Retards", "Clients", "Articles", "Contacts"])
+            o_v = st.tabs(["Vue d'ensemble", "Retards", "Règlements", "Clients", "Articles", "Contacts"])
             clients_v = isa.par_client(vs)
             EUR_V = lambda *cols: {x: st.column_config.NumberColumn(x, format="euro") for x in cols}  # noqa: E731
             with o_v[0]:
@@ -2045,11 +2052,15 @@ if page == "dossier":
                 st.bar_chart(g_v, x="Période", y="HT", color=COULEURS_GRAPHE[0], sort=False, x_label="", y_label="€ HT",
                              height=260)
                 st.markdown("##### Points à vérifier")
-                pts = isa.points(vs)
+                pts = isa.points(vs, banque=ecr_b)
                 for niveau, tag, t_ in pts:
                     carte(niveau, tag, t_)
                 if not pts:
                     carte("ok", "RIEN À SIGNALER", "Aucun point particulier sur ces factures.")
+                nums_v = {v["Facture"] for v in vs if isa.comptee(v)}
+                if taux_v := isa.tva_par_taux([e for e in ecr_v if e["Facture"] in nums_v]):
+                    st.markdown("##### TVA facturée par taux")
+                    st.dataframe(pd.DataFrame(taux_v), hide_index=True, width="stretch", column_config=EUR_V("TVA facturée"))
             with o_v[1]:
                 rets = isa.en_retard(vs)
                 if not rets:
@@ -2061,6 +2072,30 @@ if page == "dossier":
                                      "Échéance": st.column_config.DateColumn(format="DD/MM/YYYY"),
                                      "Retard": st.column_config.NumberColumn(format="%d j"), **EUR_V("Reste")})
             with o_v[2]:
+                nums_r = {v["Facture"] for v in vs}
+                regl = [x for x in isa.reglements(ecr_b) if x["Facture"] in nums_r]
+                if not regl:
+                    st.caption("Aucun règlement importé. Ils viennent de la page « comptable-banque » de l'export.")
+                else:
+                    st.caption(f"{pluriel(len(regl), 'règlement')} pour {euros(sum(x['Montant'] for x in regl))}, d'après la page "
+                               "« comptable-banque ».")
+                    st.markdown("##### Réglées au-delà de leur montant")
+                    trop = isa.reglements_a_verifier(vs, ecr_b)
+                    if trop:
+                        st.dataframe(pd.DataFrame(trop), hide_index=True, width="stretch",
+                                     column_config=EUR_V("TTC", "Réglé", "En trop"))
+                    else:
+                        st.caption("Aucune.")
+                    st.markdown("##### Réglées avant la date de la facture")
+                    avant_r = isa.regles_avant(vs, ecr_b)
+                    if avant_r:
+                        st.dataframe(pd.DataFrame(avant_r), hide_index=True, width="stretch", column_config={
+                            "Règlement": st.column_config.DateColumn(format="DD/MM/YYYY"),
+                            "Date facture": st.column_config.DateColumn(format="DD/MM/YYYY"),
+                            "Avance": st.column_config.NumberColumn(format="%d j"), **EUR_V("Montant")})
+                    else:
+                        st.caption("Aucune.")
+            with o_v[3]:
                 top = clients_v[:10]
                 if top:
                     st.bar_chart(pd.DataFrame(top), x="Client", y="HT", horizontal=True, sort="-HT",
@@ -2070,14 +2105,14 @@ if page == "dossier":
                     st.dataframe(pd.DataFrame(clients_v), hide_index=True, width="stretch", column_config={
                         "Part": st.column_config.NumberColumn("Part du CA", format="%.1f %%"),
                         "Reste": st.column_config.NumberColumn("Reste TTC", format="euro"), **EUR_V("HT")})
-            with o_v[3]:
+            with o_v[4]:
                 arts = isa.par_article(articles_e, {v["Facture"] for v in vs if isa.comptee(v)})
                 if arts:
                     st.dataframe(pd.DataFrame(arts), hide_index=True, width="stretch", column_config={
                         "Quantité": st.column_config.NumberColumn(format="%g"), **EUR_V("HT")})
                 else:
                     st.caption("Aucun article importé pour ces factures.")
-            with o_v[4]:
+            with o_v[5]:
                 cherche_v = st.text_input("Rechercher un contact", placeholder="Nom, ville…", key="isa_contact")
                 cts = [x for x in isa.contacts(ventes_e)
                        if not cherche_v or cherche_v.casefold() in " ".join(x.values()).casefold()]
@@ -2215,7 +2250,7 @@ if page == "dossier":
             st.caption("Un fichier ZIP avec un récapitulatif Excel (achats, ventes, points à vérifier, fiche de "
                        "l'entreprise) et les factures rangées dans Achats et Ventes. Les documents des salariés n'y sont "
                        "pas. Vous pouvez le préparer même s'il est incomplet.")
-            cle_dz = hashlib.sha256(repr((nom, per, v_d, sorted(fiche_d.items()), fact, fact_isa)).encode()).hexdigest()
+            cle_dz = hashlib.sha256(repr((nom, per, v_d, sorted(fiche_d.items()), fact, fact_isa, len(ecr_v), len(ecr_b))).encode()).hexdigest()
             pret_d = ss.get("dossier_zip")
             if pret_d and pret_d[0] == cle_dz:
                 st.download_button("Enregistrer le dossier (ZIP)", pret_d[1], file_name=pret_d[2],
@@ -2230,7 +2265,10 @@ if page == "dossier":
                     with st.spinner(f"Préparation de {pluriel(len(fact), 'document')}…"):
                         with ThreadPoolExecutor(4) as pool:
                             pieces_z = list(pool.map(lire_piece, fact))
-                        excel = dc.classeur_excel(nom, bu.libelle(per), fiche_d, fact + fact_isa, manquantes_d)
+                        excel = dc.classeur_excel(
+                            nom, bu.libelle(per), fiche_d, fact + fact_isa, manquantes_d,
+                            [{**e, "Journal": j} for j, l in (("Ventes", ecr_v), ("Banque", ecr_b)) for e in l
+                             if e["Date"] and (e["Date"].year, e["Date"].month) == per])
                 except drive.ErreurDrive as err:
                     st.error(f"Dossier non préparé, un document n'a pas pu être lu : {err}")
                 else:

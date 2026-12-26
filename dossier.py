@@ -326,7 +326,8 @@ def _cellule(ws, ligne: int, col: int, v: Any):
     return c
 
 
-def classeur_excel(entreprise: str, mois: str, fiche: dict, factures: list[dict], manquantes: list[str]) -> bytes:
+def classeur_excel(entreprise: str, mois: str, fiche: dict, factures: list[dict], manquantes: list[str],
+                    ecritures: list[dict] = ()) -> bytes:
     """Récapitulatif du mois : Achats, Ventes, À vérifier, Entreprise."""
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
@@ -372,6 +373,14 @@ def classeur_excel(entreprise: str, mois: str, fiche: dict, factures: list[dict]
     for i, (p, d) in enumerate(points or [("Rien à signaler", "")], start=2):
         _cellule(ws, i, 1, p)
         _cellule(ws, i, 2, d)
+
+    if ecritures:
+        ce = ["Journal", "Date", "Facture", "Compte", "Libellé", "Auxiliaire", "Débit", "Crédit"]
+        ws = feuille("Écritures Isanet", ce, [12, 12, 16, 12, 24, 14, 12, 12])
+        for i, e in enumerate(ecritures, start=2):
+            for j, c in enumerate(ce, start=1):
+                x = _cellule(ws, i, j, e.get(c))
+                x.number_format = "DD/MM/YYYY" if c == "Date" else "#,##0.00" if c in ("Débit", "Crédit") else "General"
 
     ws = feuille("Entreprise", ["Information", "Valeur"], [28, 60])
     for i, (k, v) in enumerate([("Entreprise", entreprise), ("Mois", mois)]

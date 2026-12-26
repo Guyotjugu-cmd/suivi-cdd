@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import csv
 import io
-from collections import defaultdict
+import re
+from collections import Counter, defaultdict
 from datetime import date
 from typing import Any
 
@@ -17,6 +18,8 @@ from sheets import cle, vide
 
 ONGLET_VENTES = config.PREFIXE_ONGLETS_APP + "Ventes"
 ONGLET_ARTICLES = config.PREFIXE_ONGLETS_APP + "Articles vendus"
+ONGLET_ECR_VENTES = config.PREFIXE_ONGLETS_APP + "Écritures ventes"
+ONGLET_ECR_BANQUE = config.PREFIXE_ONGLETS_APP + "Écritures banque"
 TAILLE_MAX = 20 * 1024 * 1024
 
 # champ -> débuts de titre acceptés (sans accents ni espaces) ; « = » : titre exact.
@@ -31,10 +34,11 @@ CHAMPS_ARTICLE = {
     "Article": ["=article"], "Référence": ["reference"], "Client": ["=client"], "Facture": ["=facture"],
     "Date": ["=date"], "Code comptable": ["codecomptable"], "Quantité": ["quantite"], "PU": ["=pu", "prixunitaire"],
     "Remise": ["remise"], "HT": ["totalht"], "TVA": ["totaltva", "montanttva"], "TTC": ["totalttc"]}
+CHAMPS_ECRITURE = {c: [] for c in ("Facture", "Date", "Compte", "Libellé", "Auxiliaire", "Débit", "Crédit")}
 REQUIS_VENTE = {"Facture", "Client", "Date", "HT", "TTC"}
 REQUIS_ARTICLE = {"Article", "Facture", "HT"}
 DATES = {"Date", "Date règlement", "Échéance"}
-NOMBRES = {"HT", "TVA", "TTC", "Acompte", "Restant dû", "Quantité", "PU"}
+NOMBRES = {"HT", "TVA", "TTC", "Acompte", "Restant dû", "Quantité", "PU", "Débit", "Crédit"}
 
 
 class ErreurImport(Exception):
@@ -94,10 +98,41 @@ def _lignes(grille: list[list], champs: dict, requis: set) -> list[dict] | None:
     return None
 
 
+def _ecritures(grille: list[list], numeros: set[str]) -> list[dict] | None:
+    """Pages « comptable-… » : pas de titres, les colonnes sont reconnues par leur contenu. Fin de ligne :
+    débit, crédit, monnaie. Renvoie None si la page ne ressemble pas à des écritures."""
+    lignes = [l for l in grille if any(not vide(v) for v in l)]
+    if not lignes:
+        return None
+    n = max(len(l) for l in lignes)
+    lignes = [l + [None] * (n - len(l)) for l in lignes]
+
+    def trouver(test, seuil=0.9, sauf=()):
+        for j in range(n):
+            if j not in sauf and sum(1 for l in lignes if test(l[j])) >= seuil * len(lignes):
+                return j
+        return None
+    monnaie = trouver(lambda v: bool(re.fullmatch(r"[A-Z]{3}", texte(v))))
+    compte = trouver(lambda v: bool(re.fullmatch(r"[1-7]\d{5,9}", texte(v))))
+    if monnaie is None or compte is None or monnaie < compte + 3:
+        return None
+    jour = trouver(lambda v: en_date(v) is not None, sauf=(compte,))
+    piece = trouver(lambda v: texte(v) in numeros, 0.5, (compte,)) if numeros else None
+    if piece is None:
+        piece = trouver(lambda v: bool(re.fullmatch(r"[A-Za-z]+[\w/]*-?\d+", texte(v))), 0.9, (compte, compte + 1, jour))
+    if jour is None or piece is None:
+        return None
+    return [{"Facture": texte(l[piece]), "Date": en_date(l[jour]), "Compte": texte(l[compte]),
+             "Libellé": texte(l[compte + 1]), "Auxiliaire": texte(l[compte + 2]) if compte + 2 != piece else "",
+             "Débit": nombre(l[monnaie - 2]), "Crédit": nombre(l[monnaie - 1])} for l in lignes if texte(l[piece])]
+
+
 def lire_export(nom: str, contenu: bytes) -> dict:
     """{ventes, articles, sans_numero, illisibles, doubles, ignorees} à partir du fichier exporté."""
     ventes: list[dict] = []
     articles: list[dict] = []
+    ecr = {"ecr_ventes": [], "ecr_banque": []}
+    sans_titres: dict[str, list[list]] = {}
     ignorees, trouve = [], False
     for page, grille in _pages(nom, contenu).items():
         # les articles d'abord : leur page a aussi les colonnes d'une facture
@@ -107,6 +142,12 @@ def lire_export(nom: str, contenu: bytes) -> dict:
         elif (l := _lignes(grille, CHAMPS_VENTE, REQUIS_VENTE)) is not None:
             ventes += l
             trouve = True
+        else:
+            sans_titres[page] = grille
+    numeros = {v["Facture"] for v in ventes if v["Facture"]}
+    for page, grille in sans_titres.items():
+        if l := _ecritures(grille, numeros):  # un compte 5… (banque) : ce sont des règlements
+            ecr["ecr_banque" if any(e["Compte"][0] == "5" for e in l) else "ecr_ventes"] += l
         else:
             ignorees.append(page)
     if not trouve:
@@ -125,7 +166,7 @@ def lire_export(nom: str, contenu: bytes) -> dict:
     for x in ventes + articles:
         x.pop("_douteux")
     return {"ventes": ventes, "articles": articles, "sans_numero": sans_numero, "illisibles": illisibles,
-            "doubles": sorted(set(doubles)), "ignorees": ignorees}
+            "doubles": sorted(set(doubles)), "ignorees": ignorees, **ecr}
 
 
 # --------------------------------------------------------------------------- rangement dans le Google Sheet
@@ -139,10 +180,11 @@ def _meme(ent: Any, entreprise: str) -> bool:
     return config.meme_entreprise(texte(ent), entreprise)
 
 
-def _ranger(reg: Registre, onglet: str, champs: dict, entreprise: str, lignes: list[dict], tout: bool) -> None:
+def _ranger(reg: Registre, onglet: str, champs: dict, entreprise: str, lignes: list[dict], tout: bool,
+            aussi: set[str] = frozenset()) -> None:
     """Remplace les factures présentes dans l'import (toutes celles de l'entreprise si `tout`) et garde le reste."""
     colonnes = ["Entreprise", *champs]
-    arrivent = {x["Facture"] for x in lignes}
+    arrivent = {x["Facture"] for x in lignes} | aussi
     gardees = [l for l in reg.lire(onglet)
                if not (_meme(l.get("Entreprise"), entreprise) and (tout or texte(l.get("Facture")) in arrivent))]
     neuves = [{"Entreprise": config.canonique(entreprise), **_stockable(x, champs)} for x in lignes]
@@ -154,6 +196,11 @@ def enregistrer(reg: Registre, entreprise: str, imp: dict, tout: bool = False) -
         _ranger(reg, ONGLET_VENTES, CHAMPS_VENTE, entreprise, imp["ventes"], tout)
     if imp["articles"]:
         _ranger(reg, ONGLET_ARTICLES, CHAMPS_ARTICLE, entreprise, imp["articles"], tout)
+    # une facture du fichier sans écriture n'en a plus : ses anciennes lignes sont retirées
+    factures = {v["Facture"] for v in imp["ventes"]}
+    for k, onglet in (("ecr_ventes", ONGLET_ECR_VENTES), ("ecr_banque", ONGLET_ECR_BANQUE)):
+        if imp[k]:
+            _ranger(reg, onglet, CHAMPS_ECRITURE, entreprise, imp[k], tout, factures)
 
 
 def _relire(lignes: list[dict], champs: dict) -> list[dict]:
@@ -162,8 +209,10 @@ def _relire(lignes: list[dict], champs: dict) -> list[dict]:
                 for c in champs}} for l in lignes]
 
 
-def charger(reg: Registre) -> tuple[list[dict], list[dict]]:
-    return _relire(reg.lire(ONGLET_VENTES), CHAMPS_VENTE), _relire(reg.lire(ONGLET_ARTICLES), CHAMPS_ARTICLE)
+def charger(reg: Registre) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
+    """Ventes, articles, écritures de vente, écritures de banque."""
+    return (_relire(reg.lire(ONGLET_VENTES), CHAMPS_VENTE), _relire(reg.lire(ONGLET_ARTICLES), CHAMPS_ARTICLE),
+            _relire(reg.lire(ONGLET_ECR_VENTES), CHAMPS_ECRITURE), _relire(reg.lire(ONGLET_ECR_BANQUE), CHAMPS_ECRITURE))
 
 
 def de(lignes: list[dict], entreprise: str) -> list[dict]:
@@ -267,7 +316,62 @@ def contacts(ventes: list[dict]) -> list[dict]:
     return sorted(out.values(), key=lambda c: c["Client"].casefold())
 
 
-def points(ventes: list[dict], jour: date | None = None) -> list[tuple[str, str, str]]:
+def reglements(banque: list[dict]) -> list[dict]:
+    """Mouvements du compte bancaire : encaissement positif, remboursement négatif."""
+    return [{"Facture": e["Facture"], "Date": e["Date"], "Montant": round((e["Débit"] or 0) - (e["Crédit"] or 0), 2)}
+            for e in banque if e["Compte"].startswith("5")]
+
+
+def reglements_a_verifier(ventes: list[dict], banque: list[dict]) -> list[dict]:
+    """Factures réglées au-delà de leur montant (l'écart le plus gros d'abord)."""
+    ttc: dict[str, float] = defaultdict(float)
+    client = {}
+    for v in ventes:
+        if comptee(v):
+            ttc[v["Facture"]] += v["TTC"] or 0
+            client[v["Facture"]] = v["Client"]
+    par: dict[str, list[float]] = defaultdict(list)
+    for r in reglements(banque):
+        par[r["Facture"]].append(r["Montant"])
+    out = []
+    for f, montants in par.items():
+        regle = round(sum(montants), 2)
+        if f in ttc and regle > 0.01 and regle > ttc[f] + 0.01:
+            deux = any(n > 1 for m, n in Counter(montants).items() if m > 0)
+            out.append({"Client": client[f], "Facture": f, "TTC": round(ttc[f], 2), "Réglé": regle,
+                        "En trop": round(regle - ttc[f], 2),
+                        "Piste": "Même montant saisi plusieurs fois" if deux else "Montant réglé trop élevé"})
+    return sorted(out, key=lambda x: -x["En trop"])
+
+
+def regles_avant(ventes: list[dict], banque: list[dict]) -> list[dict]:
+    """Règlements reçus avant la date de la facture."""
+    dates = {v["Facture"]: v for v in ventes if comptee(v) and v["Date"]}
+    out = [{"Client": dates[r["Facture"]]["Client"], "Facture": r["Facture"], "Règlement": r["Date"],
+            "Date facture": dates[r["Facture"]]["Date"], "Avance": (dates[r["Facture"]]["Date"] - r["Date"]).days,
+            "Montant": r["Montant"]} for r in reglements(banque)
+           if r["Facture"] in dates and r["Date"] and r["Montant"] > 0 and r["Date"] < dates[r["Facture"]]["Date"]]
+    return sorted(out, key=lambda x: -x["Avance"])
+
+
+def desequilibres(ecritures: list[dict]) -> list[str]:
+    """Factures dont le total des débits n'est pas égal au total des crédits."""
+    s: dict[str, float] = defaultdict(float)
+    for e in ecritures:
+        s[e["Facture"]] += (e["Débit"] or 0) - (e["Crédit"] or 0)
+    return sorted(f for f, x in s.items() if abs(x) > 0.02)
+
+
+def tva_par_taux(ecr_ventes: list[dict]) -> list[dict]:
+    """TVA facturée, par libellé de compte 4457 (« TVA 20% », « TVA 5.5% »…)."""
+    t: dict[str, float] = defaultdict(float)
+    for e in ecr_ventes:
+        if e["Compte"].startswith("4457"):
+            t[e["Libellé"] or e["Compte"]] += (e["Crédit"] or 0) - (e["Débit"] or 0)
+    return [{"Taux": k, "TVA facturée": round(x, 2)} for k, x in sorted(t.items(), key=lambda kv: -kv[1])]
+
+
+def points(ventes: list[dict], jour: date | None = None, banque: list[dict] = ()) -> list[tuple[str, str, str]]:
     """Points à vérifier, calculés (sans IA) : (niveau, étiquette, texte)."""
     from dossier import ecart
 
@@ -280,6 +384,15 @@ def points(ventes: list[dict], jour: date | None = None) -> list[tuple[str, str,
 
     if k["nb_retard"]:
         out.append(("warning", "RETARDS DE PAIEMENT", f"{k['nb_retard']} facture(s) échue(s), pour {eur(k['retard'])}."))
+    trop = reglements_a_verifier(ventes, banque)
+    if trop:
+        out.append(("warning", "FACTURES TROP RÉGLÉES", f"{len(trop)} facture(s) réglée(s) au-delà de leur montant, pour "
+                    f"{eur(sum(x['En trop'] for x in trop))}. Le détail est dans « Règlements »."))
+    avant = [x for x in regles_avant(ventes, banque) if x["Avance"] > 30]
+    if avant:
+        out.append(("warning", "RÉGLÉES BIEN AVANT LA FACTURE",
+                    f"{len(avant)} règlement(s) reçu(s) plus de 30 jours avant la facture. Si c'est un acompte, demandez au "
+                    "cabinet s'il fallait une facture d'acompte et à quel mois déclarer la TVA."))
     if k["nb_crediteur"]:
         out.append(("warning", "TROP ENCAISSÉ OU AVOIRS",
                     f"{k['nb_crediteur']} facture(s) ou avoir(s) avec un reste négatif, pour {eur(k['crediteur'])}. "
