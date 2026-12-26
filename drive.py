@@ -113,6 +113,46 @@ def chemin_archive(jour: date, entreprise: str) -> list[str]:
     return [propre(entreprise, 40), "Factures", str(jour.year), f"{jour.month:02d} - {MOIS[jour.month - 1]}"]
 
 
+DOSSIER_ARCHIVES = "ROTTA – Archives"  # même nom que dans Code.gs
+DOSSIER_ISANET = "Isanet"  # Entreprise / Isanet : exports et factures d'Isanet, hors du classement par mois
+
+
+def verifier_isanet(nom: str, contenu: bytes) -> tuple[str, str]:
+    """(type MIME, extension) d'un fichier venu d'Isanet : Excel, CSV ou PDF ; sinon ErreurDrive."""
+    if not contenu:
+        raise ErreurDrive(f"« {nom} » est vide.")
+    if len(contenu) > TAILLE_MAX:
+        raise ErreurDrive(f"« {nom} » dépasse 20 Mo.")
+    if contenu.startswith(b"%PDF-"):
+        return "application/pdf", "pdf"
+    if contenu.startswith(b"PK\x03\x04") and b"xl/" in contenu:
+        return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx"
+    if str(nom).lower().endswith(".csv") and b"\x00" not in contenu:
+        return "text/csv", "csv"
+    raise ErreurDrive(f"« {nom} » n'est ni un Excel (.xlsx), ni un CSV, ni un PDF : refusé.")
+
+
+def deposer_isanet(url: str, jeton: str, entreprise: str, nom: str, contenu: bytes) -> dict:
+    """Fichier venu d'Isanet : uniquement dans les archives privées, Entreprise / Isanet, sous son nom d'origine."""
+    entreprise = canonique(entreprise)
+    mime, ext = verifier_isanet(nom, contenu)
+    base = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", str(nom))
+    return _appel(url, jeton, {"action": "deposer", "nom": f"{propre(base, 120)}.{ext}", "type": mime,
+                               "entreprise": entreprise, "seulementArchive": True,
+                               "archive": [propre(entreprise, 40), DOSSIER_ISANET],
+                               "donnees": base64.b64encode(contenu).decode(), "empreinte": empreinte(contenu),
+                               "description": f"Isanet · {entreprise}"}, 120)
+
+
+def dossier_isanet(url: str, jeton: str, entreprise: str) -> str:
+    """Adresse du dossier Isanet de l'entreprise sur le Drive ; il est créé s'il n'existe pas."""
+    parent = ""
+    for nom in (DOSSIER_ARCHIVES, propre(canonique(entreprise), 40), DOSSIER_ISANET):
+        parent = creer_dossier(url, jeton, parent, nom).get("id", "")
+        _id_valide(parent)
+    return f"https://drive.google.com/drive/folders/{parent}"
+
+
 TYPES_SALARIE = ["DPAE", "Contrat de travail", "Autre"]
 TYPE_BULLETIN = "Bulletin de salaire"
 
@@ -291,7 +331,7 @@ def entreprises_archivees(url: str, jeton: str) -> list[str]:
 
 def archives(url: str, jeton: str, entreprise: str) -> dict:
     """Archives d'une entreprise : {"fichiers": [id, nom, url, date, taille, type, description, axe
-    ("factures" ou "salaries"), annee, mois, salarie], "salaries": [noms des dossiers salariés]}."""
+    ("factures", "salaries" ou "isanet"), annee, mois, salarie], "salaries": [noms des dossiers salariés]}."""
     noms = variantes(entreprise)
     if len(noms) == 1:
         reps = [_appel(url, jeton, {"action": "archives", "entreprise": noms[0]}, 120)]
@@ -303,6 +343,8 @@ def archives(url: str, jeton: str, entreprise: str) -> dict:
         for f in rep.get("fichiers", []):
             if f.get("id") not in vus:
                 vus.add(f.get("id"))
+                if f.get("axe", "factures") == "factures" and str(f.get("annee", "")).casefold() == DOSSIER_ISANET.casefold():
+                    f = {**f, "axe": "isanet", "annee": "", "mois": ""}  # ce ne sont pas des factures d'achat
                 fichiers.append(f)
         for s_ in rep.get("salaries", []):
             if s_.upper() not in {x.upper() for x in salaries}:

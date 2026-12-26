@@ -22,6 +22,7 @@ ONGLET_ECR_VENTES = config.PREFIXE_ONGLETS_APP + "Écritures ventes"
 ONGLET_ECR_BANQUE = config.PREFIXE_ONGLETS_APP + "Écritures banque"
 ONGLET_DEVIS = config.PREFIXE_ONGLETS_APP + "Devis"
 ONGLET_CONTACTS = config.PREFIXE_ONGLETS_APP + "Contacts"
+ONGLET_IMPORTS = config.PREFIXE_ONGLETS_APP + "Imports Isanet"  # fichiers déjà importés
 TAILLE_MAX = 20 * 1024 * 1024
 
 # champ -> débuts de titre acceptés (sans accents ni espaces) ; « = » : titre exact.
@@ -47,11 +48,12 @@ CHAMPS_CONTACT = {
     "Téléphone": ["telephone"], "E-mail": ["email", "mail"], "Adresse": ["=adresse"], "Adresse 2": ["complement"],
     "Code postal": ["codepostal"], "Ville": ["ville"], "Pays": ["pays"], "SIRET": ["nsiret", "siret"],
     "N° TVA": ["ntva", "tvaintra"], "Commentaire": ["commentaire"], "Code auxiliaire": ["codeauxiliaire"], "CA": ["=ca"]}
+CHAMPS_IMPORT = {c: [] for c in ("Id", "Fichier", "Importé le")}
 REQUIS_DEVIS = {"Devis", "Client", "Date", "HT", "Statut"}
 REQUIS_CONTACT = {"Id", "Nom", "SIRET", "Code auxiliaire"}
 REQUIS_VENTE = {"Facture", "Client", "Date", "HT", "TTC"}
 REQUIS_ARTICLE = {"Article", "Facture", "HT"}
-DATES = {"Date", "Date règlement", "Échéance"}
+DATES = {"Date", "Date règlement", "Échéance", "Importé le"}
 NOMBRES = {"HT", "TVA", "TTC", "Acompte", "Restant dû", "Quantité", "PU", "Débit", "Crédit", "CA"}
 
 
@@ -145,8 +147,18 @@ def lire_export(nom: str, contenu: bytes) -> dict:
     return lire_exports([(nom, contenu)])
 
 
+def _derniere_version(lignes: list[dict]) -> tuple[list[dict], set[str]]:
+    """Une facture présente dans plusieurs fichiers n'est gardée que dans le dernier (sinon elle compterait deux fois)."""
+    par: dict[str, set[int]] = defaultdict(set)
+    for l in lignes:
+        par[l["Facture"]].add(l["_src"])
+    return ([l for l in lignes if not l["Facture"] or l["_src"] == max(par[l["Facture"]])],
+            {f for f, s in par.items() if f and len(s) > 1})
+
+
 def lire_exports(fichiers: list[tuple[str, bytes]]) -> dict:
-    """{ventes, articles, devis, contacts, écritures, …} à partir des fichiers exportés, lus ensemble."""
+    """{ventes, articles, devis, contacts, écritures, …} à partir des fichiers exportés, lus ensemble. Du plus ancien
+    au plus récent : si deux fichiers ont la même facture, c'est la dernière version qui compte."""
     pages = {}
     for i, (nom, contenu) in enumerate(fichiers):
         pages |= {(i, page): grille for page, grille in _pages(nom, contenu).items()}
@@ -160,10 +172,10 @@ def lire_exports(fichiers: list[tuple[str, bytes]]) -> dict:
     for page, grille in pages.items():
         # les articles d'abord : leur page a aussi les colonnes d'une facture
         if (l := _lignes(grille, CHAMPS_ARTICLE, REQUIS_ARTICLE)) is not None:
-            articles += l
+            articles += [x | {"_src": page[0]} for x in l]
             trouve = True
         elif (l := _lignes(grille, CHAMPS_VENTE, REQUIS_VENTE)) is not None:
-            ventes += l
+            ventes += [x | {"_src": page[0]} for x in l]
             trouve = True
         elif (l := _lignes(grille, CHAMPS_DEVIS, REQUIS_DEVIS)) is not None:
             devis += l
@@ -173,10 +185,12 @@ def lire_exports(fichiers: list[tuple[str, bytes]]) -> dict:
             trouve = True
         else:
             sans_titres[page] = grille
+    ventes, remplacees = _derniere_version(ventes)
+    articles, _ = _derniere_version(articles)
     numeros = {v["Facture"] for v in ventes if v["Facture"]}
     for page, grille in sans_titres.items():
         if l := _ecritures(grille, numeros):  # un compte 5… (banque) : ce sont des règlements
-            ecr["ecr_banque" if any(e["Compte"][0] == "5" for e in l) else "ecr_ventes"] += l
+            ecr["ecr_banque" if any(e["Compte"][0] == "5" for e in l) else "ecr_ventes"] += [x | {"_src": page[0]} for x in l]
         else:
             ignorees.append(page[1])
     if not trouve:
@@ -199,7 +213,10 @@ def lire_exports(fichiers: list[tuple[str, bytes]]) -> dict:
     contacts_ = list({c["Id"]: c for c in contacts_ if c["Id"] and c["Nom"]}.values())
     for x in ventes + articles + devis + contacts_:
         x.pop("_douteux")
-    return {"ventes": ventes, "articles": articles, "devis": devis, "contacts": contacts_, "sans_numero": sans_numero, "illisibles": illisibles,
+    ecr = {k: _derniere_version(l)[0] for k, l in ecr.items()}
+    for x in ventes + articles + ecr["ecr_ventes"] + ecr["ecr_banque"]:
+        x.pop("_src")
+    return {"remplacees": len(remplacees), "ventes": ventes, "articles": articles, "devis": devis, "contacts": contacts_, "sans_numero": sans_numero, "illisibles": illisibles,
             "doubles": sorted(set(doubles)), "ignorees": ignorees, **ecr}
 
 
@@ -226,7 +243,8 @@ def _ranger(reg: Registre, onglet: str, champs: dict, entreprise: str, lignes: l
 
 
 RANGEMENTS = ((ONGLET_VENTES, CHAMPS_VENTE), (ONGLET_ARTICLES, CHAMPS_ARTICLE), (ONGLET_ECR_VENTES, CHAMPS_ECRITURE),
-              (ONGLET_ECR_BANQUE, CHAMPS_ECRITURE), (ONGLET_DEVIS, CHAMPS_DEVIS), (ONGLET_CONTACTS, CHAMPS_CONTACT))
+              (ONGLET_ECR_BANQUE, CHAMPS_ECRITURE), (ONGLET_DEVIS, CHAMPS_DEVIS), (ONGLET_CONTACTS, CHAMPS_CONTACT),
+              (ONGLET_IMPORTS, CHAMPS_IMPORT))
 
 
 def retirer(reg: Registre, entreprise: str) -> int:
@@ -256,7 +274,9 @@ def deja_ailleurs(imp: dict, entreprise: str, ventes: list[dict], devis: list[di
     return sorted(out)
 
 
-def enregistrer(reg: Registre, entreprise: str, imp: dict, tout: bool = False) -> None:
+def enregistrer(reg: Registre, entreprise: str, imp: dict, tout: bool = False,
+                fichiers: list[tuple[str, str]] = (), jour: date | None = None) -> None:
+    """`fichiers` : (référence, nom) des fichiers lus, notés comme importés une fois tout le reste écrit."""
     if imp["ventes"]:
         _ranger(reg, ONGLET_VENTES, CHAMPS_VENTE, entreprise, imp["ventes"], tout)
     if imp["articles"]:
@@ -270,6 +290,9 @@ def enregistrer(reg: Registre, entreprise: str, imp: dict, tout: bool = False) -
     for k, onglet in (("ecr_ventes", ONGLET_ECR_VENTES), ("ecr_banque", ONGLET_ECR_BANQUE)):
         if imp[k]:
             _ranger(reg, onglet, CHAMPS_ECRITURE, entreprise, imp[k], tout, factures)
+    if fichiers:
+        _ranger(reg, ONGLET_IMPORTS, CHAMPS_IMPORT, entreprise, [
+            {"Id": i, "Fichier": n, "Importé le": jour or date.today()} for i, n in dict(fichiers).items()], False, ident="Id")
 
 
 def _relire(lignes: list[dict], champs: dict) -> list[dict]:
@@ -279,13 +302,37 @@ def _relire(lignes: list[dict], champs: dict) -> list[dict]:
 
 
 def charger(reg: Registre) -> tuple[list[dict], ...]:
-    """Ventes, articles, écritures de vente, écritures de banque, devis, contacts."""
+    """Ventes, articles, écritures de vente, écritures de banque, devis, contacts, fichiers importés."""
     lus = reg.lire_tous([onglet for onglet, _ in RANGEMENTS])
     return tuple(_relire(l, champs) for l, (_, champs) in zip(lus, RANGEMENTS))
 
 
 def de(lignes: list[dict], entreprise: str) -> list[dict]:
     return [l for l in lignes if _meme(l["Entreprise"], entreprise)]
+
+
+# --------------------------------------------------------------------------- fichiers du dossier Drive « Isanet »
+def ref_fichier(doc: dict) -> str:
+    """Référence d'un fichier du Drive : celle de son contenu s'il a été envoyé par ROTTA, sinon son identifiant."""
+    m = re.search(r"Réf\. ROTTA ([a-f0-9]{16})", doc.get("description") or "")
+    return m[1] if m else str(doc.get("id") or "")
+
+
+def lisible(doc: dict) -> bool:
+    """Excel ou CSV : ROTTA sait en lire les données (un PDF est seulement classé)."""
+    return str(doc.get("nom", "")).lower().endswith((".xlsx", ".csv")) or doc.get("type") in (
+        "text/csv", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+def a_importer(docs: list[dict], imports: list[dict]) -> list[dict]:
+    """Exports déposés dans le dossier « Isanet » et pas encore importés, du plus ancien au plus récent."""
+    faits = {i["Id"] for i in imports}
+    return sorted((d for d in docs if d.get("axe") == "isanet" and d.get("id") and lisible(d)
+                   and ref_fichier(d) not in faits), key=lambda d: str(d.get("date", "")))
+
+
+def dernier_import(imports: list[dict]) -> date | None:
+    return max((i["Importé le"] for i in imports if i["Importé le"]), default=None)
 
 
 # --------------------------------------------------------------------------- indicateurs

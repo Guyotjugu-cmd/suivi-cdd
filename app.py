@@ -963,6 +963,11 @@ def carte(genre: str, tag: str, texte_: str) -> None:
                 f'<p>{html.escape(texte_)}</p></div>', unsafe_allow_html=True)
 
 
+def il_y_a(jour: date) -> str:
+    n = (date.today() - jour).days
+    return "aujourd'hui" if n <= 0 else "hier" if n == 1 else f"il y a {n} jours"
+
+
 def euros(v: float) -> str:
     return f"{v:,.2f} €".replace(",", " ").replace(".", ",")
 
@@ -1059,10 +1064,10 @@ if page == "accueil":
         st.rerun()
 
     with zone_faire:
-        ventes_a, devis_a, note_a = [], [], ""
+        ventes_a, devis_a, imports_a, note_a = [], [], [], ""
         try:
             toutes_a = get_ventes(classeur, ss.setdefault("dossier_version", 0))
-            ventes_a, devis_a = toutes_a[0], toutes_a[4]
+            ventes_a, devis_a, imports_a = toutes_a[0], toutes_a[4], toutes_a[6]
         except Exception:  # noqa: BLE001 - l'accueil s'affiche quand même
             note_a = "Les ventes Isanet n'ont pas pu être lues : les retards de paiement ne sont pas affichés."
         docs_a = {}
@@ -1077,7 +1082,7 @@ if page == "accueil":
         if per_a:
             prec_a = max((o for o, p in PERIODES.items() if p < per_a), key=PERIODES.get, default=None)
         liste_a = acc.a_faire(onglet, list(du_mois.values()), [t for t in tables.values() if t.onglet == prec_a],
-                              PERIODES.get(prec_a), docs_a, ventes_a, devis_a, periode=per_a)
+                              PERIODES.get(prec_a), docs_a, ventes_a, devis_a, periode=per_a, imports=imports_a)
 
         def carte_action(i: int, x: dict) -> None:
             g, d_ = st.columns([5, 1.5], vertical_alignment="center")
@@ -1128,7 +1133,9 @@ def fenetre_document(doc: dict) -> None:
         try:
             with st.spinner("Ouverture du document…"):
                 nom_d, mime_d, contenu_d = drive.lire(C.DRIVE_URL, C.DRIVE_JETON, doc.get("id", ""))
-                ss["doc_vu"] = vu = (doc.get("id"), nom_d, mime_d, contenu_d, pages_apercu(contenu_d, mime_d))
+                ss["doc_vu"] = vu = (doc.get("id"), nom_d, mime_d, contenu_d, 
+                                          pages_apercu(contenu_d, mime_d) if contenu_d[:5] == b"%PDF-"
+                                          or mime_d.startswith("image/") else [])
         except drive.ErreurDrive as err:
             st.error(str(err))
             return
@@ -1144,6 +1151,8 @@ def fenetre_document(doc: dict) -> None:
     b1.download_button("Télécharger", contenu_d, file_name=nom_d, mime=mime_d, icon=":material/download:",
                        width="stretch")
     b2.link_button("Ouvrir dans Google Drive", doc.get("url", ""), icon=":material/open_in_new:", width="stretch")
+    if not images:
+        st.caption("Pas d'aperçu pour un fichier Excel ou CSV : téléchargez-le ou ouvrez-le dans Google Drive.")
     for k, img in enumerate(images, 1):
         st.image(img, caption=f"Page {k}" if len(images) > 1 else None, width=760)
 
@@ -1153,10 +1162,14 @@ def fenetre_suppression(doc: dict) -> None:
     st.markdown(f"**{html.escape(doc.get('nom', ''))}**")
     st.caption("Dossier : " + (doc.get("dossier") or (f"Archives / Salariés / {doc.get('salarie', '')}"
                                                        if doc.get("axe") == "salaries"
+                                                       else "Archives / Isanet" if doc.get("axe") == "isanet"
                                                        else f"Archives / {doc.get('annee', '')} / {doc.get('mois', '')}")))
     if doc.get("axe") == "salaries":
         st.write("Ce document du salarié part dans la **corbeille** de votre Google Drive : "
                  "il reste récupérable pendant 30 jours.")
+    elif doc.get("axe") == "isanet":
+        st.write("Le fichier part dans la **corbeille** de votre Google Drive (récupérable 30 jours). Les ventes déjà "
+                 "importées dans ROTTA restent en place.")
     elif doc.get("archive"):
         st.write("La **copie d'archive** (dans votre Drive, non partagée) part à la corbeille. "
                  "Le document envoyé au dossier de l'entreprise n'est pas touché. Récupérable pendant 30 jours.")
@@ -1181,7 +1194,7 @@ def fenetre_deplacer(doc: dict) -> None:
     st.markdown(f"**{html.escape(doc.get('nom', ''))}**")
     st.caption(f"Actuellement dans les archives de {actuelle}. Il garde son classement "
                + ("(Salariés › " + html.escape(str(doc.get('salarie', ''))) + ")" if doc.get("axe") == "salaries"
-                  else f"({doc.get('annee', '')} › {str(doc.get('mois', '')).split(' - ')[-1]})")
+                  else "(Isanet)" if doc.get("axe") == "isanet" else f"({doc.get('annee', '')} › {str(doc.get('mois', '')).split(' - ')[-1]})")
                + ". Seule la copie de vos archives est déplacée : le dossier partagé n'est pas touché.")
     cible = st.selectbox("Vers l'entreprise", autres, index=None, placeholder="Choisissez…",
                          accept_new_options=True, key="deplacer_cible")
@@ -1325,6 +1338,16 @@ def drive_non_relie() -> None:
 if page == "docs":
     entete("Documents", AUJOURDHUI)
     barre_contexte()
+    ss.setdefault("choix_vue_docs", "archive")  # peut aussi être choisi par un bouton d'une autre page
+    vue_docs = st.segmented_control(
+        "Où va le document ?", ["archive", "dossier"], key="choix_vue_docs", required=True, width="stretch",
+        label_visibility="collapsed",
+        format_func={"archive": "🗄️ Document archive", "dossier": "📒 Document dossier"}.get) or "archive"
+    st.caption("Factures d'achat, tickets et notes de frais : envoyés sur le Drive et classés dans les Archives."
+               if vue_docs == "archive" else
+               f"Fichiers d'Isanet pour {nom} : ventes, devis, contacts et factures PDF. Ils alimentent le Dossier comptable.")
+
+if page == "docs" and vue_docs == "archive":
     if not (C.DRIVE_URL and C.DRIVE_JETON):
         st.markdown(
             '<div class="carte-info info"><span class="tag-carte">GOOGLE DRIVE NON RELIÉ</span>'
@@ -1592,13 +1615,241 @@ if page == "docs":
                      else "Afficher les derniers documents", icon=":material/folder_open:") \
                 or ss.pop("relire_docs", False):
             try:
-                ss["derniers_docs"] = drive.lister(C.DRIVE_URL, C.DRIVE_JETON, 20)
+                ss["derniers_docs"] = [d for d in drive.lister(C.DRIVE_URL, C.DRIVE_JETON, 40)
+                                       if not str(d.get("dossier", "")).endswith("/ " + drive.DOSSIER_ISANET)][:20]
             except drive.ErreurDrive as err:
                 st.error(str(err))
         if ss.get("derniers_docs") == []:
             st.caption("Aucun document trouvé dans les dossiers de l'application.")
         for i, d in enumerate(ss.get("derniers_docs") or []):
             carte_document(d, f"d{i}", d.get("dossier", "") or "DRIVE")
+
+
+# --------------------------------------------------------------------------- documents du dossier (Isanet)
+if page == "docs" and vue_docs == "dossier":
+    zone_msg = st.empty()  # place réservée : la page ne se décale pas quand le message disparaît
+    if msg := ss.pop("dossier_ok", None):
+        zone_msg.success(msg, icon=":material/check_circle:")
+    relie = bool(C.DRIVE_URL and C.DRIVE_JETON)
+    ss.setdefault("isa_n", 0)
+    v_d = ss.setdefault("dossier_version", 0)
+    try:
+        toutes_isa = get_ventes(classeur, v_d)
+    except Exception as err:  # noqa: BLE001
+        st.error(f"Lecture des ventes impossible : {err}")
+        st.stop()
+    ventes_e, articles_e, ecr_v, ecr_b, devis_e, fiches_e, imports_e = (isa.de(x, nom) for x in toutes_isa)
+    registre = dc.Registre(classeur.tableur)
+    fichiers_isa: list[dict] = []
+    if relie:
+        try:
+            with st.spinner("Lecture du dossier Isanet…"):
+                fichiers_isa = [{**d, "archive": True, "entreprise": nom} for d in lu_vite("docs", nom).get("fichiers", [])
+                                if d.get("axe") == "isanet"]
+        except drive.ErreurDrive as err:
+            st.error(str(err))
+
+    def envoyer_isanet(fichiers: list[tuple[str, bytes]]) -> None:
+        """Range les fichiers dans le dossier Isanet du Drive, en arrière-plan."""
+        for nom_f, contenu in fichiers:
+            doc_f = {"nom": nom_f, "type": drive.verifier_isanet(nom_f, contenu)[0], "taille": len(contenu), "axe": "isanet",
+                     "description": f"Isanet · {nom}\nRéf. ROTTA {drive.empreinte(contenu)}"}
+            lancer(nom_f, lambda n_=nom_f, c_=contenu, e_=nom: drive.deposer_isanet(C.DRIVE_URL, C.DRIVE_JETON, e_, n_, c_),
+                   doc_depose(nom, doc_f), provisoire=(nom, doc_f), texte_ok=f"Rangé dans Isanet : {nom_f}")
+
+    # --- le dossier sur le Drive, et ce qui y attend
+    if relie:
+        with st.container(border=True, key="dossier_isanet"):
+            g, d_ = st.columns([3, 2], vertical_alignment="center")
+            g.markdown(f"<p class='tuile-detail'>DOSSIER SUR VOTRE DRIVE (PRIVÉ)</p><p style='margin:0;font-weight:600'>📂 "
+                       f"{html.escape(drive.DOSSIER_ARCHIVES)} › {html.escape(nom)} › {drive.DOSSIER_ISANET}</p>",
+                       unsafe_allow_html=True)
+            adresses = ss.setdefault("adresse_isanet", {})
+            zone_lien = d_.empty()
+            if nom not in adresses and zone_lien.button("Ouvrir ou créer le dossier" if not fichiers_isa else "Ouvrir le dossier",
+                                                        icon=":material/create_new_folder:", width="stretch", key="isa_dossier"):
+                try:
+                    with st.spinner("Préparation du dossier…"):
+                        adresses[nom] = drive.dossier_isanet(C.DRIVE_URL, C.DRIVE_JETON, nom)
+                except drive.ErreurDrive as err:
+                    st.error(str(err))
+            if nom in adresses:
+                zone_lien.link_button("Voir sur Google Drive", adresses[nom], icon=":material/open_in_new:", width="stretch")
+            st.caption("Vous pouvez y déposer vos exports directement depuis l'application Google Drive : ROTTA les trouve et "
+                       "vous propose de les importer.")
+            neufs = isa.a_importer(fichiers_isa, imports_e)
+            b1, b2 = st.columns([3, 2])
+            if b1.button(f"Lire {pluriel(len(neufs), 'nouveau fichier').replace('nouveau fichiers', 'nouveaux fichiers')}"
+                         if neufs else "Aucun nouveau fichier", icon=":material/sync:", width="stretch", key="isa_lire",
+                         type="primary" if neufs else "secondary", disabled=not neufs):
+                try:
+                    with st.spinner("Lecture des fichiers…"), ThreadPoolExecutor(4) as pool:
+                        contenus = list(pool.map(lambda d: drive.lire(C.DRIVE_URL, C.DRIVE_JETON, d["id"])[2], neufs))
+                except drive.ErreurDrive as err:
+                    st.error(str(err))
+                else:
+                    ss["isa_drive"] = (nom, [(d["nom"], c_, isa.ref_fichier(d)) for d, c_ in zip(neufs, contenus)])
+            if b2.button("Actualiser", icon=":material/refresh:", width="stretch", key="isa_actu"):
+                oublier_drive()
+                with st.spinner("Lecture du dossier Isanet…"):
+                    try:
+                        lu("docs", nom)
+                    except drive.ErreurDrive as err:
+                        st.error(str(err))
+                    else:
+                        st.rerun()
+    else:
+        st.caption("Google Drive n'est pas relié : les données seront importées, mais les fichiers ne seront pas rangés.")
+
+    # --- dépôt depuis l'appareil
+    fichiers_i = st.file_uploader(f"Ajouter des fichiers d'Isanet pour {nom}", type=["xlsx", "csv", "pdf"],
+                                  key=f"isa_{nom}_{ss['isa_n']}", accept_multiple_files=True,
+                                  help="Exports Excel ou CSV (factures avec toutes les pages, devis, contacts) : lus par "
+                                       "ROTTA. Factures en PDF : rangées dans le dossier, sans lecture des montants.")
+    deposes, pdf_i, lus_i = [], [], []  # à lire puis ranger ; à ranger seulement ; (nom, contenu, référence)
+    for x in fichiers_i or []:
+        contenu = x.getvalue()
+        try:
+            ext_i = drive.verifier_isanet(x.name, contenu)[1]
+        except drive.ErreurDrive as err:
+            st.error(str(err))
+            continue
+        (pdf_i if ext_i == "pdf" else deposes).append((x.name, contenu))
+    if deposes:
+        lus_i = [(n_, c_, drive.empreinte(c_)) for n_, c_ in deposes]
+    elif ss.get("isa_drive") and ss["isa_drive"][0] == nom:
+        lus_i = ss["isa_drive"][1]
+    if pdf_i:
+        if not relie:
+            st.warning("Les PDF ne peuvent pas être rangés : Google Drive n'est pas relié.")
+        elif st.button(f"Ranger {pluriel(len(pdf_i), 'facture')} PDF dans le dossier Isanet", icon=":material/cloud_upload:",
+                       width="stretch", key="isa_pdf", type="secondary" if deposes else "primary"):
+            envoyer_isanet(pdf_i)
+            if not deposes:
+                ss["isa_n"] += 1
+            ss["dossier_ok"] = f"{pluriel(len(pdf_i), 'facture')} PDF en cours d'envoi dans le dossier Isanet."
+            st.rerun()
+    if lus_i:
+        try:
+            imp = isa.lire_exports([(n_, c_) for n_, c_, _ in lus_i])
+        except isa.ErreurImport as err:
+            st.error(str(err))
+            st.caption("Fichier(s) lu(s) : " + ", ".join(n_ for n_, *_ in lus_i))
+            imp = None
+        if not deposes and st.button("Annuler cette lecture", icon=":material/close:", type="tertiary", key="isa_annuler"):
+            ss.pop("isa_drive", None)
+            st.rerun()
+        if imp:
+            k_i = isa.indicateurs(imp["ventes"])
+            st.markdown(f"**À vérifier avant d'enregistrer pour {html.escape(nom)}**")
+            if imp["ventes"]:
+                c = st.columns(3)
+                c[0].metric("Factures", k_i["nb"])
+                c[1].metric("Facturé HT", euros(k_i["ht"]))
+                c[2].metric("Facturé TTC", euros(k_i["ttc"]))
+                st.caption("Comparez avec « Totaux » dans le Dashboard d'Isanet, sur la même période : les montants "
+                           f"doivent être proches. {pluriel(len(imp['articles']), 'ligne')} d'articles.")
+            if imp["devis"]:
+                att_i = [d for d in isa.suivi_devis(imp["devis"], imp["ventes"] or ventes_e)
+                         if d["État"] == "En attente"]
+                st.markdown(f"**{len(imp['devis'])} devis**, dont {len(att_i)} en attente pour "
+                            f"{euros(isa.somme(att_i, 'HT'))} HT.")
+            if imp["contacts"]:
+                ca_i = isa.somme(imp["contacts"], "CA")
+                st.markdown(f"**{pluriel(len(imp['contacts']), 'contact')}**, chiffre d'affaires total "
+                            f"{euros(ca_i)} HT.")
+                if imp["ventes"] and abs(ca_i - k_i["ht"]) > 1:
+                    st.warning(f"Le chiffre d'affaires des contacts et celui des factures ont {euros(abs(ca_i - k_i['ht']))} "
+                               "d'écart. Les deux exports ne couvrent peut-être pas la même période.")
+            if imp["ecr_banque"]:
+                regl_i = isa.reglements(imp["ecr_banque"])
+                st.caption(f"{pluriel(len(regl_i), 'règlement')} pour {euros(sum(x['Montant'] for x in regl_i))} : à "
+                           "comparer avec « Règlements · Ventes » dans Isanet.")
+            if des := isa.desequilibres(imp["ecr_ventes"]) + isa.desequilibres(imp["ecr_banque"]):
+                st.warning(f"{pluriel(len(des), 'facture')} avec un débit différent du crédit dans les pages "
+                           "comptables, à signaler au cabinet : " + ", ".join(des[:8]))
+            hors = len(imp["ventes"]) - k_i["nb"]
+            if imp["sans_numero"] or hors:
+                st.info(f"Hors des totaux : {imp['sans_numero']} sans numéro (non importées) et {hors} en "
+                        "brouillon ou annulées.")
+            if imp["remplacees"]:
+                st.info(f"{pluriel(imp['remplacees'], 'facture')} dans plusieurs fichiers : seule la version du dernier "
+                        f"fichier compte (« {lus_i[-1][0]} »).")
+            if imp["doubles"]:
+                st.warning("Numéros présents plusieurs fois dans le fichier : "
+                           + ", ".join(imp["doubles"][:8]) + ". Toutes les lignes sont comptées.")
+            if imp["illisibles"]:
+                st.warning(f"{len(imp['illisibles'])} ligne(s) avec une date ou un montant illisible, laissé "
+                           "vide : " + ", ".join(imp["illisibles"][:5]))
+            if imp["ignorees"]:
+                st.caption("Pages non utilisées pour l'instant : " + ", ".join(imp["ignorees"]) + ".")
+            if ailleurs := isa.deja_ailleurs(imp, nom, toutes_isa[0], toutes_isa[4], toutes_isa[5]):
+                st.error(f"Attention : ces données sont déjà enregistrées pour {', '.join(ailleurs)}. Êtes-vous sûr "
+                         f"qu'elles sont bien à {nom} ?", icon=":material/warning:")
+            tout_i = st.toggle("Ces exports sont complets : retirer de ROTTA ce qui n'y est plus",
+                               key=f"isa_tout_{ss['isa_n']}",
+                               disabled=not (ventes_e or devis_e or fiches_e),
+                               help="Ne touche que ce qui est dans vos fichiers : un export de contacts "
+                                    "ne retire aucune facture.")
+            if st.button(f"Enregistrer pour {nom}", type="primary", icon=":material/save:", width="stretch",
+                         key="isa_enr", disabled=not any(imp[x] for x in ("ventes", "articles", "devis", "contacts"))):
+                try:
+                    with st.spinner("Enregistrement…"):
+                        isa.enregistrer(registre, nom, imp, tout_i, [(r_, n_) for n_, _, r_ in lus_i])
+                except Exception as err:  # noqa: BLE001
+                    st.error(f"Enregistrement impossible : {err}")
+                else:
+                    ss["dossier_version"] += 1
+                    ss["isa_n"] += 1
+                    ss.pop("isa_drive", None)
+                    if relie:
+                        envoyer_isanet(deposes + pdf_i)
+                    ss["dossier_ok"] = f"Import de {nom} enregistré : " + ", ".join(
+                        t_ for n_, t_ in ((len(imp["ventes"]), pluriel(len(imp["ventes"]), "facture")),
+                                          (len(imp["devis"]), f"{len(imp['devis'])} devis"),
+                                          (len(imp["contacts"]), pluriel(len(imp["contacts"]), "contact"))) if n_) + "."
+                    st.rerun()
+
+    # --- ce qui est déjà rangé
+    if relie:
+        section(f"Dossier Isanet · {pluriel(len(fichiers_isa), 'fichier')}")
+        if dernier_i := isa.dernier_import(imports_e):
+            st.caption(f"Dernier import de {nom} : {il_y_a(dernier_i)}.")
+        if not fichiers_isa:
+            st.caption("Le dossier est vide pour l'instant.")
+        ss.setdefault("archives_ents_liste", noms)
+        faits_i = {i_["Id"]: i_["Importé le"] for i_ in imports_e}
+        for d in sorted(fichiers_isa, key=lambda d: str(d.get("date", "")) or "9", reverse=True)[:40]:
+            quand_i = faits_i.get(isa.ref_fichier(d))
+            etat_i = (f"✅ Importé le {quand_i:%d/%m/%Y}" if quand_i else "À importer" if isa.lisible(d) else
+                      "Facture PDF" if str(d.get("nom", "")).lower().endswith(".pdf") else
+                      "Non lu : déposez plutôt le fichier Excel (.xlsx) ou CSV")
+            carte_document(d, f"i{d.get('id') or d['nom']}", etat_i)
+        if len(fichiers_isa) > 40:
+            st.caption("Les 40 plus récents sont affichés. Les autres sont sur le Drive.")
+    contenu_i = [t_ for n_, t_ in ((len(ventes_e), pluriel(len(ventes_e), "facture")), (len(devis_e), f"{len(devis_e)} devis"),
+                                   (len(fiches_e), pluriel(len(fiches_e), "contact")),
+                                   (len(articles_e), pluriel(len(articles_e), "ligne") + " d'articles"),
+                                   (len(ecr_v) + len(ecr_b), pluriel(len(ecr_v) + len(ecr_b), "écriture"))) if n_]
+    if contenu_i:
+        with st.expander(f"Mauvais fichier ? Retirer l'import de {nom}", icon=":material/delete:"):
+            st.markdown(f"Sera effacé de ROTTA pour **{html.escape(nom)}** : {', '.join(contenu_i)}.")
+            st.caption("Rien ne change dans Isanet, ni pour les autres entreprises. Les documents, les salariés et la fiche "
+                       "entreprise restent en place. Pour revenir en arrière, il suffit de redéposer le fichier. S'il est sur "
+                       "le Drive, supprimez-le aussi de la liste ci-dessus, ou déplacez-le vers la bonne entreprise.")
+            sur_i = st.checkbox(f"Oui, je veux retirer l'import de {nom}", key=f"isa_sur_{nom}_{v_d}")
+            if st.button(f"Retirer l'import de {nom}", icon=":material/delete:", width="stretch", key="isa_ret",
+                         disabled=not sur_i):
+                try:
+                    with st.spinner("Suppression…"):
+                        isa.retirer(registre, nom)
+                except Exception as err:  # noqa: BLE001
+                    st.error(f"Suppression impossible : {err}")
+                else:
+                    ss["dossier_version"] += 1
+                    ss["dossier_ok"] = f"Import Isanet de {nom} retiré."
+                    st.rerun()
+
 
 
 # --------------------------------------------------------------------------- archives
@@ -1957,7 +2208,7 @@ if page == "dossier":
         st.error(f"Lecture du dossier comptable impossible : {err}")
         st.stop()
     fiche_d = dc.fiche_de(fiches_d, nom)
-    ventes_e, articles_e, ecr_v, ecr_b, devis_e, fiches_e = (isa.de(x, nom) for x in toutes_isa)
+    ventes_e, articles_e, ecr_v, ecr_b, devis_e, fiches_e, imports_e = (isa.de(x, nom) for x in toutes_isa)
     registre = dc.Registre(classeur.tableur)
     ss.setdefault("dossier_partie", "factures")  # peut aussi être choisi par un bouton de l'accueil
     partie = st.segmented_control(
@@ -2019,103 +2270,20 @@ if page == "dossier":
             st.warning(f"{doute} Vérifiez-le sur un document officiel.")
 
     elif partie == "ventes":
-        ss.setdefault("isa_n", 0)
-        with st.expander("Importer un export Isanet", icon=":material/upload_file:", expanded=not (ventes_e or devis_e or fiches_e)):
-            st.caption("Déposez ici les exports d'Isanet, Excel ou CSV : factures (avec toutes ses pages), devis et contacts. "
-                       "Un seul fichier ou plusieurs à la fois. Vous pouvez recommencer quand vous voulez : ce qui est "
-                       "déjà connu est mis à jour, pas ajouté une deuxième fois.")
-            fichiers_i = st.file_uploader(f"Exports de {nom}", type=["xlsx", "csv"], key=f"isa_{nom}_{ss['isa_n']}",
-                                          accept_multiple_files=True)
-            if fichiers_i:
-                try:
-                    imp = isa.lire_exports([(x.name, x.getvalue()) for x in fichiers_i])
-                except isa.ErreurImport as err:
-                    st.error(str(err))
-                else:
-                    k_i = isa.indicateurs(imp["ventes"])
-                    st.markdown(f"**À vérifier avant d'enregistrer pour {html.escape(nom)}**")
-                    if imp["ventes"]:
-                        c = st.columns(3)
-                        c[0].metric("Factures", k_i["nb"])
-                        c[1].metric("Facturé HT", euros(k_i["ht"]))
-                        c[2].metric("Facturé TTC", euros(k_i["ttc"]))
-                        st.caption("Comparez avec « Totaux » dans le Dashboard d'Isanet, sur la même période : les montants "
-                                   f"doivent être proches. {pluriel(len(imp['articles']), 'ligne')} d'articles.")
-                    if imp["devis"]:
-                        att_i = [d for d in isa.suivi_devis(imp["devis"], imp["ventes"] or ventes_e)
-                                 if d["État"] == "En attente"]
-                        st.markdown(f"**{len(imp['devis'])} devis**, dont {len(att_i)} en attente pour "
-                                    f"{euros(isa.somme(att_i, 'HT'))} HT.")
-                    if imp["contacts"]:
-                        ca_i = isa.somme(imp["contacts"], "CA")
-                        st.markdown(f"**{pluriel(len(imp['contacts']), 'contact')}**, chiffre d'affaires total "
-                                    f"{euros(ca_i)} HT.")
-                        if imp["ventes"] and abs(ca_i - k_i["ht"]) > 1:
-                            st.warning(f"Le chiffre d'affaires des contacts et celui des factures ont {euros(abs(ca_i - k_i['ht']))} "
-                                       "d'écart. Les deux exports ne couvrent peut-être pas la même période.")
-                    if imp["ecr_banque"]:
-                        regl_i = isa.reglements(imp["ecr_banque"])
-                        st.caption(f"{pluriel(len(regl_i), 'règlement')} pour {euros(sum(x['Montant'] for x in regl_i))} : à "
-                                   "comparer avec « Règlements · Ventes » dans Isanet.")
-                    if des := isa.desequilibres(imp["ecr_ventes"]) + isa.desequilibres(imp["ecr_banque"]):
-                        st.warning(f"{pluriel(len(des), 'facture')} avec un débit différent du crédit dans les pages "
-                                   "comptables, à signaler au cabinet : " + ", ".join(des[:8]))
-                    hors = len(imp["ventes"]) - k_i["nb"]
-                    if imp["sans_numero"] or hors:
-                        st.info(f"Hors des totaux : {imp['sans_numero']} sans numéro (non importées) et {hors} en "
-                                "brouillon ou annulées.")
-                    if imp["doubles"]:
-                        st.warning("Numéros présents plusieurs fois dans le fichier : "
-                                   + ", ".join(imp["doubles"][:8]) + ". Toutes les lignes sont comptées.")
-                    if imp["illisibles"]:
-                        st.warning(f"{len(imp['illisibles'])} ligne(s) avec une date ou un montant illisible, laissé "
-                                   "vide : " + ", ".join(imp["illisibles"][:5]))
-                    if imp["ignorees"]:
-                        st.caption("Pages non utilisées pour l'instant : " + ", ".join(imp["ignorees"]) + ".")
-                    if ailleurs := isa.deja_ailleurs(imp, nom, toutes_isa[0], toutes_isa[4], toutes_isa[5]):
-                        st.error(f"Attention : ces données sont déjà enregistrées pour {', '.join(ailleurs)}. Êtes-vous sûr "
-                                 f"qu'elles sont bien à {nom} ?", icon=":material/warning:")
-                    tout_i = st.toggle("Ces exports sont complets : retirer de ROTTA ce qui n'y est plus",
-                                       key=f"isa_tout_{ss['isa_n']}",
-                                       disabled=not (ventes_e or devis_e or fiches_e),
-                                       help="Ne touche que ce qui est dans vos fichiers : un export de contacts "
-                                            "ne retire aucune facture.")
-                    if st.button(f"Enregistrer pour {nom}", type="primary", icon=":material/save:", width="stretch",
-                                 key="isa_enr", disabled=not any(imp[x] for x in ("ventes", "articles", "devis", "contacts"))):
-                        try:
-                            with st.spinner("Enregistrement…"):
-                                isa.enregistrer(registre, nom, imp, tout_i)
-                        except Exception as err:  # noqa: BLE001
-                            st.error(f"Enregistrement impossible : {err}")
-                        else:
-                            ss["dossier_version"] += 1
-                            ss["isa_n"] += 1
-                            ss["dossier_ok"] = f"Import de {nom} enregistré : " + ", ".join(
-                                t_ for n_, t_ in ((len(imp["ventes"]), pluriel(len(imp["ventes"]), "facture")),
-                                                  (len(imp["devis"]), f"{len(imp['devis'])} devis"),
-                                                  (len(imp["contacts"]), pluriel(len(imp["contacts"]), "contact"))) if n_) + "."
-                            st.rerun()
-        contenu_i = [t_ for n_, t_ in ((len(ventes_e), pluriel(len(ventes_e), "facture")), (len(devis_e), f"{len(devis_e)} devis"),
-                                       (len(fiches_e), pluriel(len(fiches_e), "contact")),
-                                       (len(articles_e), pluriel(len(articles_e), "ligne") + " d'articles"),
-                                       (len(ecr_v) + len(ecr_b), pluriel(len(ecr_v) + len(ecr_b), "écriture"))) if n_]
-        if contenu_i:
-            with st.expander(f"Mauvais fichier ? Retirer l'import de {nom}", icon=":material/delete:"):
-                st.markdown(f"Sera effacé de ROTTA pour **{html.escape(nom)}** : {', '.join(contenu_i)}.")
-                st.caption("Rien ne change dans Isanet, ni pour les autres entreprises. Les documents, les salariés et la fiche "
-                           "entreprise restent en place. Pour revenir en arrière, il suffit de redéposer le fichier.")
-                sur_i = st.checkbox(f"Oui, je veux retirer l'import de {nom}", key=f"isa_sur_{nom}_{v_d}")
-                if st.button(f"Retirer l'import de {nom}", icon=":material/delete:", width="stretch", key="isa_ret",
-                             disabled=not sur_i):
-                    try:
-                        with st.spinner("Suppression…"):
-                            isa.retirer(registre, nom)
-                    except Exception as err:  # noqa: BLE001
-                        st.error(f"Suppression impossible : {err}")
-                    else:
-                        ss["dossier_version"] += 1
-                        ss["dossier_ok"] = f"Import Isanet de {nom} retiré."
-                        st.rerun()
+        g, d_ = st.columns([3, 2], vertical_alignment="center")
+        dernier_i = isa.dernier_import(imports_e)
+        nb_neufs = 0
+        if C.DRIVE_URL and C.DRIVE_JETON:
+            try:  # sans attendre le Drive
+                nb_neufs = len(isa.a_importer((deja_lu("docs", nom) or {}).get("fichiers", []), imports_e))
+            except drive.ErreurDrive:
+                pass
+        g.caption(" · ".join(x for x in (f"Dernier import : {il_y_a(dernier_i)}" if dernier_i else "",
+                                         f"{pluriel(nb_neufs, 'fichier')} à importer sur le Drive" if nb_neufs else "") if x)
+                  or "Les chiffres viennent des exports d'Isanet.")
+        d_.button("Importer un export Isanet", icon=":material/upload_file:", width="stretch", key="isa_vers_docs",
+                  type="primary" if nb_neufs or not (ventes_e or devis_e or fiches_e) else "secondary",
+                  on_click=aller, args=("docs",), kwargs={"choix_vue_docs": "dossier"})
 
         EUR_V = lambda *cols: {x: st.column_config.NumberColumn(x, format="euro") for x in cols}  # noqa: E731
         coord_v = isa.coordonnees(fiches_e, ventes_e)
@@ -2125,7 +2293,7 @@ if page == "dossier":
                                       ventes_e)
             if not tous_dv:
                 st.caption("Aucun devis pour cette période." if devis_e else
-                           "Aucun devis importé. Exportez la liste des devis d'Isanet et déposez-la ci-dessus.")
+                           "Aucun devis importé. Exportez la liste des devis d'Isanet, puis « Importer un export Isanet ».")
                 return
             st.dataframe(pd.DataFrame([{"État": e, "Devis": len(l), "HT": isa.somme(l, "HT")} for e in (
                 "En attente", "Accepté", "Facturé", "Perdu", "Brouillon") if (l := [d for d in tous_dv if d["État"] == e])]),

@@ -36,7 +36,7 @@ def sans_bs(t: Table) -> list[str]:
 
 def a_faire(mois: str, tableaux: list[Table], precedents: list[Table] = (), periode_prec: tuple[int, int] | None = None,
             docs: dict[str, dict | None] | None = None, ventes: list[dict] = (), devis: list[dict] = (),
-            jour: date | None = None, periode: tuple[int, int] | None = None) -> list[dict]:
+            jour: date | None = None, periode: tuple[int, int] | None = None, imports: list[dict] = ()) -> list[dict]:
     """[{poids, niveau, tag, texte, bouton, page, choix}]. `docs` : documents archivés par entreprise (None = pas encore
     lus). DPAE et bulletins ne sont signalés que si l'entreprise en a déjà classé : sinon l'outil n'est pas utilisé."""
     docs = docs or {}
@@ -74,6 +74,11 @@ def a_faire(mois: str, tableaux: list[Table], precedents: list[Table] = (), peri
             ajouter(A_COMPLETER, f"{t.nom} · À COMPLÉTER", " ".join(bleus), "Compléter", "saisie", entreprise=t.nom)
 
         fichiers = (docs.get(t.nom) or {}).get("fichiers", [])
+        neufs = isa.a_importer(fichiers, isa.de(imports, t.nom))
+        if neufs:
+            ajouter(A_CORRIGER, f"{t.nom} · EXPORTS ISANET À IMPORTER", f"{_pluriel(len(neufs), 'fichier')} dans le dossier "
+                    f"Isanet du Drive : {_liste([d.get('nom', '') for d in neufs], 3)}.", "Importer", "docs", entreprise=t.nom,
+                    choix_vue_docs="dossier")
         salaries = [d for d in fichiers if d.get("axe") == "salaries"]
 
         def genre(d):
