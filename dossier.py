@@ -56,8 +56,8 @@ def en_date(v: Any) -> date | None:
         s = str(v).strip()
         if m := re.match(r"(\d{4})-(\d{1,2})-(\d{1,2})", s):
             return date(int(m[1]), int(m[2]), int(m[3]))
-        if m := re.fullmatch(r"(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})", s):
-            return date(int(m[3]), int(m[2]), int(m[1]))
+        if m := re.fullmatch(r"(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4}|\d{2})(?:[ T].*)?", s):
+            return date(int(m[3]) + (2000 if len(m[3]) == 2 else 0), int(m[2]), int(m[1]))
     except (ValueError, OverflowError):
         pass
     return None
@@ -161,6 +161,21 @@ class Registre:
             # RAW : ce qui est tapé reste tel quel (un SIRET garde ses zéros, « =… » n'est pas une formule)
             ws.batch_update(data, value_input_option="RAW")
         return touchees
+
+    def remplacer(self, titre: str, colonnes: list[str], lignes: list[dict]) -> None:
+        """Réécrit tout l'onglet en une seule fois (import de fichiers)."""
+        ws = self._onglet(titre)
+        if ws is None:
+            ws = self._sh.add_worksheet(title=titre, rows=max(1000, len(lignes) + 100), cols=max(26, len(colonnes)))
+            avant = 0
+        else:
+            avant = len(ws.get_all_values(value_render_option="UNFORMATTED_VALUE"))
+        grille = [colonnes] + [[valeur_pour_sheet(l.get(c)) for c in colonnes] for l in lignes]
+        grille += [[""] * len(colonnes)] * (avant - len(grille))  # efface les anciennes lignes en trop
+        if len(grille) > ws.row_count:
+            ws.add_rows(len(grille) - ws.row_count + 200)
+        ws.batch_update([{"range": f"A1:{a1(len(grille), len(colonnes))}", "values": grille}],
+                        value_input_option="RAW")
 
     # -- fiches et factures ----------------------------------------------------------
     def fiches(self) -> dict[str, dict]:
