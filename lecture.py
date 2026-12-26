@@ -17,13 +17,19 @@ import unicodedata
 from PIL import Image, ImageOps
 
 TAUX = (20.0, 10.0, 5.5, 2.1)
-COTE_LECTURE = 2300  # pixels : environ 200 points par pouce pour une page A4
-PAGES_MAX = 3
-SUR, A_VERIFIER, NON_LU = "✅ Lu et vérifié", "⚠️ À vérifier", "❌ Non lu"
+LARGEUR_LECTURE = 1700  # pixels : environ 200 points par pouce pour une page A4
+HAUTEUR_MAX = 7000  # ticket très long
+PAGES_MAX = 3  # photos et scans ; les PDF avec du texte sont lus en entier (PAGES_TEXTE)
+PAGES_TEXTE = 12
+SUR, A_VERIFIER, NON_LU, RELEVE = "✅ Lu et vérifié", "⚠️ À vérifier", "❌ Non lu", "🏦 Relevé de banque"
 
-_MONTANT = re.compile(r"(?<![\d.,/])(\d{1,3}(?:[ .\u00a0\u202f]\d{3})+|\d+)\s?[.,]\s?(\d{2})(?![\d]|[.,/]\d)")
-_SANS_TVA = re.compile(r"293\s*b\b|tva non applicable|exonerat|exonere|autoliquid|auto-liquid")
-_LIGNE_TTC = re.compile(r"t\W?t\W?c|a payer|a regler|montant du|total eur|carte bancaire|\bcb\b")
+_MONTANT = re.compile(r"(?<![\d.,/])(\d{1,3}(?:[ .\u00a0\u202f']\d{3})+|\d+)\s?[.,]\s?(\d{2})(?![\d]|[.,/]\d|\s?%)")
+_SANS_TVA = re.compile(r"293\s*b\b|tva non applicable|exoneration de tva|exonere de tva|autoliquid|auto-liquid")
+_LIGNE_TTC = re.compile(r"\bt\W?t\W?c\b|a payer|a regler|montant du\b|total eur|carte bancaire|\bcb\b|total general")
+_LIGNE_HT = re.compile(r"\bh\W?t\b|hors taxe|\bbase\b")
+_LIGNE_TVA = re.compile(r"t\W?v\W?a\b")
+_RELEVE = re.compile(r"releve de (?:votre )?compte|releve d'operations|ancien solde|nouveau solde|solde (?:crediteur|debiteur)|extrait de compte")
+_MOTS = re.compile(r"total|tva|ttc|eur|montant|facture|date|\d+[.,]\d\d")
 
 
 def ocr_disponible() -> bool:
@@ -36,19 +42,73 @@ def _simple(t: str) -> str:
 
 
 # --------------------------------------------------------------------------- texte du document
-def _ocr(img: Image.Image, mode: str) -> str:
-    img = ImageOps.autocontrast(ImageOps.exif_transpose(img).convert("L"))
-    img.thumbnail((COTE_LECTURE, COTE_LECTURE))
-    if max(img.size) < 1400:
-        img = img.resize((img.width * 2, img.height * 2))
-    b = io.BytesIO()
-    img.save(b, "PNG")
+def _texte_en_lignes(contenu: bytes) -> str:
+    """Texte d'un PDF, remis en lignes d'après sa position : dans un tableau, « Total HT » et son montant sont
+    souvent écrits séparément dans le fichier."""
+    import pypdfium2 as pdfium
+    lignes: list[str] = []
+    doc = pdfium.PdfDocument(contenu)
     try:
-        r = subprocess.run(["tesseract", "stdin", "stdout", "-l", "fra", "--psm", mode], input=b.getvalue(),
-                           capture_output=True, timeout=45, env={**os.environ, "OMP_THREAD_LIMIT": "1"})
+        for n in range(min(PAGES_TEXTE, len(doc))):
+            page = doc[n].get_textpage()
+            texte, lettres = page.get_text_range(), []
+            if len(texte) == page.count_chars():
+                for k, c in enumerate(texte):
+                    if not c.isspace():
+                        g, b, d, h = page.get_charbox(k, loose=True)
+                        lettres.append(((b + h) / 2, max(h - b, 1), g, d, c))
+            else:
+                lignes += texte.splitlines()
+            page.close()
+            lettres.sort(key=lambda x: -x[0])
+            groupe: list[tuple] = []
+            for x in lettres + [None]:
+                if groupe and (x is None or abs(groupe[-1][0] - x[0]) > 0.4 * min(groupe[-1][1], x[1])):
+                    ligne, fin = "", None
+                    for _, haut, g, d, c in sorted(groupe, key=lambda y: y[2]):
+                        ecart = 0 if fin is None else (g - fin) / haut
+                        ligne += ("   " if ecart > 0.8 else " " if ecart > 0.12 else "") + c
+                        fin = d
+                    lignes.append(ligne)
+                    groupe = []
+                if x:
+                    groupe.append(x)
+    finally:
+        doc.close()
+    return "\n".join(lignes)
+
+
+def _tesseract(img: Image.Image, *options: str) -> str:
+    b = io.BytesIO()
+    img.save(b, "PNG", compress_level=1)
+    try:
+        r = subprocess.run(["tesseract", "stdin", "stdout", *options], input=b.getvalue(), capture_output=True, timeout=60,
+                           env={**os.environ, "OMP_THREAD_LIMIT": "1"})
         return r.stdout.decode("utf-8", "replace")
     except (OSError, subprocess.SubprocessError):
         return ""
+
+
+def _a_l_echelle(img: Image.Image) -> Image.Image:
+    """Taille de lecture réglée sur la largeur : un long ticket réduit à la hauteur d'une page serait illisible."""
+    img = ImageOps.exif_transpose(img).convert("L")
+    k = min(LARGEUR_LECTURE / min(img.size), HAUTEUR_MAX / max(img.size), 3.0)
+    return img.resize((round(img.width * k), round(img.height * k)), Image.LANCZOS)
+
+
+def _redresser(img: Image.Image) -> Image.Image:
+    """Page photographiée de côté ou à l'envers : remise à l'endroit d'après le sens des lettres."""
+    m = re.search(r"Rotate: (\d+)", _tesseract(img, "--psm", "0"))
+    return img.rotate(-int(m[1]), expand=True) if m and int(m[1]) else img
+
+
+def _sans_ombre(img: Image.Image) -> Image.Image:
+    """Fond ramené au blanc : efface les ombres et le papier gris."""
+    import cv2
+    import numpy as np
+    a = np.asarray(img)
+    fond = cv2.medianBlur(cv2.dilate(a, np.ones((9, 9), np.uint8)), 51)
+    return Image.fromarray(cv2.divide(a, fond, scale=255))
 
 
 def _images(contenu: bytes) -> list[Image.Image]:
@@ -56,42 +116,60 @@ def _images(contenu: bytes) -> list[Image.Image]:
         import pypdfium2 as pdfium
         doc = pdfium.PdfDocument(contenu)
         try:
-            return [doc[i].render(scale=COTE_LECTURE / max(doc[i].get_size())).to_pil()
-                    for i in range(min(PAGES_MAX, len(doc)))]
+            n = len(doc)
+            pages = list(range(n)) if n <= PAGES_MAX else [0, 1, n - 1]  # le total est souvent sur la dernière
+            return [doc[i].render(scale=min(LARGEUR_LECTURE / min(doc[i].get_size()), HAUTEUR_MAX / max(doc[i].get_size()))
+                                  ).to_pil() for i in pages]
         finally:
             doc.close()
-    import scan  # ouvre aussi les photos HEIC de l'iPhone
-    return [scan.ouvrir(contenu)]
+    import scan  # enregistre aussi la lecture des photos HEIC de l'iPhone
+    assert scan
+    return [ImageOps.exif_transpose(Image.open(io.BytesIO(contenu))).convert("RGB")]
 
 
 def lire(contenu: bytes, ttc: float | None = None) -> dict:
     """{HT, TVA, TTC, etat, detail} d'un document. `ttc` : montant déjà connu (nom du fichier), pour contrôler."""
+    meilleur = _vide("Montants non trouvés.", ttc)
+
+    def mieux(r: dict) -> bool:
+        nonlocal meilleur
+        rang = {SUR: 3, RELEVE: 2, A_VERIFIER: 2, NON_LU: 0}
+        if rang[r["etat"]] > rang[meilleur["etat"]] or (r["etat"] == NON_LU == meilleur["etat"]):
+            meilleur = r
+        return meilleur["etat"] in (SUR, RELEVE)
+
     if contenu[:5] == b"%PDF-":
-        from bulletins import texte_pdf
-        t = texte_pdf(contenu, PAGES_MAX)
-        if _MONTANT.search(t):
-            r = montants(t, ttc)
-            if r["etat"] != NON_LU:
-                return r
+        try:
+            t = _texte_en_lignes(contenu)
+        except Exception:  # noqa: BLE001 - PDF abîmé : on essaiera comme une image
+            t = ""
+        if len(_MONTANT.findall(t)) >= 2 and mieux(montants(t, ttc)):
+            return meilleur
     if not ocr_disponible():
-        return _vide("La lecture des photos n'est pas installée.", ttc)
+        return meilleur if meilleur["etat"] != NON_LU else _vide("La lecture des photos n'est pas installée.", ttc)
     try:
-        images = _images(contenu)
+        images = [_a_l_echelle(i) for i in _images(contenu)]
     except Exception:  # noqa: BLE001 - document abîmé ou protégé
         return _vide("Document illisible.", ttc)
-    meilleur = _vide("Montants non trouvés.", ttc)
-    for mode in ("4", "6"):  # colonnes d'une facture, puis bloc de texte d'un ticket
-        r = montants("\n".join(_ocr(i, mode) for i in images), ttc)
-        if r["etat"] == SUR:
-            return r
-        if r["etat"] == A_VERIFIER and meilleur["etat"] == NON_LU:
-            meilleur = r
+    # du plus simple au plus poussé : on s'arrête dès que le calcul tombe juste
+    textes = []
+    for etape, (mode, prepare) in enumerate((("4", None), ("6", None), ("4", _sans_ombre), ("6", _sans_ombre))):
+        t = "\n".join(_tesseract(prepare(i) if prepare else i, "-l", "fra", "--psm", mode) for i in images)
+        if etape == 0 and len(_MOTS.findall(_simple(t))) < 6:
+            images = [_redresser(i) for i in images]
+            t = "\n".join(_tesseract(i, "-l", "fra", "--psm", mode) for i in images)
+        textes.append(t)
+        if mieux(montants(t, ttc)):
+            return meilleur
+    mieux(montants("\n".join(textes), ttc))  # un montant raté par une lecture est souvent vu par une autre
+    if meilleur["etat"] == SUR:
+        meilleur = {**meilleur, "etat": A_VERIFIER, "detail": "Lecture difficile : comparez avec le document."}
     return meilleur
 
 
 # --------------------------------------------------------------------------- montants
-def _vide(detail: str, ttc: float | None = None) -> dict:
-    return {"HT": None, "TVA": None, "TTC": ttc, "etat": NON_LU, "detail": detail}
+def _vide(detail: str, ttc: float | None = None, etat: str = NON_LU) -> dict:
+    return {"HT": None, "TVA": None, "TTC": ttc, "etat": etat, "detail": detail}
 
 
 def _centimes(ligne: str) -> set[int]:
@@ -99,71 +177,107 @@ def _centimes(ligne: str) -> set[int]:
     lectures sont gardées, le calcul départage."""
     out = set()
     for m in _MONTANT.finditer(ligne):
-        blocs = re.split(r"[ .\u00a0\u202f]", m[1])
+        blocs = re.split(r"[ .\u00a0\u202f']", m[1])
         for i in range(len(blocs)):
             if i == 0 or m[1][sum(len(x) + 1 for x in blocs[:i]) - 1] != ".":
                 out.add(int("".join(blocs[i:])) * 100 + int(m[2]))
     return out - {0}
 
 
-def _couples(valeurs: set[int]) -> list[tuple[int, int, float]]:
-    """(HT, TVA, taux) dont le calcul tombe juste, à 1 centime près."""
-    return [(ht, tva, taux) for ht in valeurs for taux in TAUX
-            for tva in (round(ht * taux / 100) + d for d in (-1, 0, 1)) if tva in valeurs and tva >= 5]
+def _taux_de(ht: int, tva: int, marge: int = 1) -> float | None:
+    return next((t for t in TAUX if abs(ht * t / 100 - tva) <= marge + 0.5), None)
 
 
 def montants(texte: str, ttc: float | None = None) -> dict:
     """HT, TVA et TTC trouvés dans le texte d'une facture. Seules les combinaisons qui se vérifient sont retenues :
-    HT × taux = TVA et HT + TVA = TTC, avec un ou plusieurs taux."""
+    HT + TVA = TTC, avec une TVA expliquée par son taux ou par les mots écrits à côté."""
     lignes = [_simple(l) for l in texte.splitlines() if l.strip()]
+    tout = " ".join(lignes)
     par_ligne = [(l, _centimes(l)) for l in lignes]
-    valeurs = set().union(*(v for _, v in par_ligne)) if par_ligne else set()
+
+    def sur_lignes(motif) -> set[int]:
+        return set().union(set(), *(v for l, v in par_ligne if motif.search(l)))
+    valeurs = set().union(set(), *(v for _, v in par_ligne))
     attendu = round(ttc * 100) if ttc else None
+    if _RELEVE.search(tout):
+        return _vide("Ce document est un relevé, pas une facture.", ttc, RELEVE)
     if not valeurs:
         return _vide("Aucun montant lisible.", ttc)
-    marques = set().union(set(), *(v for l, v in par_ligne if _LIGNE_TTC.search(l)))
-    lignes_tva = set().union(set(), *(v for l, v in par_ligne if "tva" in l or "t.v.a" in l or "%" in l))
+    l_ttc, l_ht, l_tva = sur_lignes(_LIGNE_TTC), sur_lignes(_LIGNE_HT), sur_lignes(_LIGNE_TVA)
+    l_pct = {v for l, vs in par_ligne if "%" in l for v in vs}
 
-    couples = _couples(valeurs)
-    trouves: dict[int, set[tuple[int, int]]] = {}  # TTC -> {(HT, TVA)}
-    for ht, tva, _ in couples:
-        trouves.setdefault(ht + tva, set()).add((ht, tva))
-    if len(couples) <= 60:  # facture à plusieurs taux : la somme de couples de taux différents
+    # (HT, TVA, taux) dont le calcul tombe juste, lus en HT + TVA ou en TTC + TVA
+    couples = {(ht, tva, t) for ht in valeurs for t in TAUX
+               for tva in {round(ht * t / 100) + d for d in (-1, 0, 1)} & valeurs if tva >= 5}
+    couples |= {(brut - tva, tva, t) for brut in valeurs for t in TAUX
+                for tva in {round(brut * t / (100 + t)) + d for d in (-1, 0, 1)} & (l_tva | l_pct) if tva >= 5}
+    tva_justes = {c[1] for c in couples}
+
+    sols: dict[tuple[int, int, int], int] = {}  # (HT, TVA, TTC) -> points ; 100 et plus : la TVA est expliquée
+
+    def proposer(ht: int, tva: int, total: int, explique: bool) -> None:
+        points = (100 if explique else 0) + 8 * (total == attendu) + 4 * (total in l_ttc) + 2 * (tva in l_tva) + 2 * (ht in l_ht)
+        sols[(ht, tva, total)] = max(points, sols.get((ht, tva, total), 0))
+
+    totaux = valeurs | ({attendu} if attendu else set())
+    if len(valeurs) <= 1500:
+        for total in totaux:  # les trois montants sont écrits
+            for tva in valeurs:
+                ht = total - tva
+                if 5 <= tva <= 0.21 * ht:
+                    for h in (ht, ht - 1, ht + 1):
+                        if h in valeurs:
+                            # une partie peut être à 0 % (taxe de séjour, consigne) : la TVA se vérifie alors sur sa propre base
+                            etiquettes = tva in l_tva and h in l_ht and (total in l_ttc or total == attendu)
+                            proposer(ht, tva, total, bool(_taux_de(ht, tva, 3)) or (tva in tva_justes and tva in l_tva) or etiquettes)
+                            break
+    for ht, tva, _ in couples:  # ticket : le HT ou le total de la ligne manque
+        if ht + tva in totaux:
+            proposer(ht, tva, ht + tva, tva in l_tva or tva in l_pct or ht in valeurs)
+    if len(couples) <= 60:  # plusieurs taux : somme de couples de taux différents
         for n in (2, 3):
             for combi in itertools.combinations(couples, n):
-                if len({t for *_, t in combi}) == n:
+                if len({c[2] for c in combi}) == n:
                     ht, tva = sum(c[0] for c in combi), sum(c[1] for c in combi)
-                    if ht + tva == attendu or ht + tva in marques:
-                        trouves.setdefault(ht + tva, set()).add((ht, tva))
+                    if ht + tva == attendu or ht + tva in l_ttc:
+                        proposer(ht, tva, ht + tva, True)
 
-    def rendre(total: int, sols: set[tuple[int, int]], sur: bool, detail: str) -> dict:
-        # plusieurs solutions : celle dont la TVA est sur une ligne « TVA », puis la plus forte
-        ht, tva = max(sols, key=lambda s: (s[1] in lignes_tva, s[1] in valeurs, s[1]))
-        sur = sur and len({s[1] for s in sols if s[1] in lignes_tva} or {s[1] for s in sols}) == 1
-        return {"HT": ht / 100, "TVA": tva / 100, "TTC": total / 100, "etat": SUR if sur else A_VERIFIER, "detail": detail}
+    def rendre(s: tuple[int, int, int], etat: str, detail: str) -> dict:
+        return {"HT": s[0] / 100, "TVA": s[1] / 100, "TTC": s[2] / 100, "etat": etat, "detail": detail}
 
-    if attendu is not None:
-        proches = [t for t in trouves if abs(t - attendu) <= 1]
-        if proches:
-            sols = set().union(*(trouves[t] for t in proches))
-            sols = {(attendu - tva, tva) for _, tva in sols}
-            return rendre(attendu, sols, True, "Correspond au TTC du nom du document.")
-    justes = {t: s for t, s in trouves.items() if t in valeurs}  # le TTC est lui-même écrit sur le document
-    if justes:
-        total = max(justes, key=lambda t: (t in marques, t))
-        sur = attendu is None and total in marques and total == max(marques)
-        return rendre(total, justes[total], sur, f"Le nom du document indique {ttc:.2f} €.".replace(".", ",", 1)
-                      if attendu is not None else "HT + TVA = TTC sur le document.")
-    # ticket : seulement le TTC et la TVA, sans le HT
-    total = attendu or max(marques, default=None)
-    if total and (total in valeurs or attendu):
-        sols = {(total - tva, tva) for tva in lignes_tva if tva >= 5 and any(
-            abs(tva - total * taux / (100 + taux)) <= 1 for taux in TAUX)}
-        if sols:
-            return rendre(total, sols, True, "TVA et TTC lus, HT calculé.")
-    if _SANS_TVA.search(" ".join(lignes)):
+    # TVA simplement lue à côté de son taux : utile quand une partie du total est à 0 %, mais à vérifier
+    par_taux: dict[float, int] = {}
+    for l, vs in par_ligne:
+        for m in re.finditer(r"(\d{1,2}(?:[.,]\d{1,2})?)\s?%", l):
+            t = float(m[1].replace(",", "."))
+            if t in TAUX:
+                dans = {c[1] for c in couples if c[2] == t and c[1] in vs and (c[0] in vs or c[0] + c[1] in vs)}
+                if not dans and _LIGNE_TVA.search(l) and len(_MONTANT.findall(l)) == 1:
+                    dans = {max(vs)} if vs else set()
+                if dans:
+                    par_taux[t] = max(dans)
+    total_lu = attendu or max(l_ttc, default=0)
+    tva_lue = sum(par_taux.values())
+    explicable = tva_lue and sum(round(v * (100 + t) / t) for t, v in par_taux.items()) <= total_lu + 5
+
+    if sols:
+        s = max(sols, key=lambda x: (x[2] == attendu, sols[x] >= 100 and x[2] in l_ttc, sols[x], x[2], x[1]))
+        rivales = {x[1] for x in sols if x[2] == s[2] and sols[x] >= sols[s]}
+        if explicable and (sols[s] < 100 or s[2] != total_lu):
+            return rendre((total_lu - tva_lue, tva_lue, total_lu), A_VERIFIER, "TVA lue, mais une partie du total semble sans TVA.")
+        if attendu is not None and s[2] != attendu:
+            return rendre(s, A_VERIFIER, f"Le nom du document indique {f'{ttc:.2f}'.replace('.', ',')} €.")
+        fiable = sols[s] >= 100 and len(rivales) == 1 and (s[2] == attendu or (s[2] in l_ttc and s[2] == max(l_ttc)))
+        return rendre(s, SUR if fiable else A_VERIFIER,
+                      ("Correspond au TTC du nom du document." if attendu else "HT + TVA = TTC sur le document.") if fiable
+                      else "Plusieurs lectures possibles : comparez avec le document.")
+    if explicable:
+        return rendre((total_lu - tva_lue, tva_lue, total_lu), A_VERIFIER, "TVA lue, mais une partie du total semble sans TVA.")
+    total = attendu or max(l_ttc, default=None)
+    if _SANS_TVA.search(tout):
         if total:
-            return {"HT": total / 100, "TVA": 0.0, "TTC": total / 100, "etat": A_VERIFIER,
-                    "detail": "Le document indique une facture sans TVA."}
+            return rendre((total, 0, total), A_VERIFIER, "Le document indique une facture sans TVA.")
         return _vide("Le document indique une facture sans TVA, mais le total n'est pas lisible.", ttc)
-    return _vide("Montants lus, mais aucun calcul ne tombe juste.", ttc)
+    if total and not l_tva:
+        return _vide("Aucune TVA écrite sur ce document.", total / 100)
+    return _vide("Montants lus, mais aucun calcul ne tombe juste.", total / 100 if total else None)

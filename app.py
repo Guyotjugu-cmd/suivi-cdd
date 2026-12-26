@@ -2249,7 +2249,7 @@ if page == "dossier":
         if not lec.ocr_disponible():
             st.warning("La lecture des photos n'est pas encore installée sur le serveur : seuls les PDF avec du texte seront "
                        "lus. Dans Streamlit, faites « Reboot app » une fois.")
-        lot = a_lire[:12]
+        lot = a_lire[:8]
         if a_lire:
             st.caption("ROTTA ouvre chaque document et y cherche HT, TVA et TTC. Tout se passe dans l'application : rien n'est "
                        "envoyé à une IA. Vous vérifiez avant d'enregistrer.")
@@ -2277,13 +2277,14 @@ if page == "dossier":
 
         attente = [(d, f, lues[d["id"]]) for d, f in achats_f if f["TVA"] is None and d["id"] in lues]
         if attente:
-            attente.sort(key=lambda x: ([lec.A_VERIFIER, lec.SUR, lec.NON_LU].index(x[2]["etat"]), x[1]["Tiers"].casefold()))
-            nb_e = {e: sum(1 for x in attente if x[2]["etat"] == e) for e in (lec.SUR, lec.A_VERIFIER, lec.NON_LU)}
+            attente.sort(key=lambda x: ([lec.A_VERIFIER, lec.SUR, lec.RELEVE, lec.NON_LU].index(x[2]["etat"]), x[1]["Tiers"].casefold()))
+            nb_e = {e: sum(1 for x in attente if x[2]["etat"] == e) for e in (lec.SUR, lec.A_VERIFIER, lec.RELEVE, lec.NON_LU)}
             st.markdown(f"**À valider : {len(attente)}** · " + " · ".join(f"{n_} {e}" for e, n_ in nb_e.items() if n_))
             st.caption("Seules les lignes cochées sont enregistrées. Celles à vérifier ne sont pas cochées : ouvrez le document, "
-                       "corrigez si besoin (deux touchers sur la case), puis cochez.")
+                       "corrigez si besoin (deux touchers sur la case), puis cochez « Garder ». « Sans TVA » sert aux documents "
+                       "sans TVA à récupérer, comme un relevé de banque : ils ne seront plus proposés.")
             tab_v = pd.DataFrame([{
-                "Garder": l["etat"] == lec.SUR, "Tiers": f["Tiers"], "TVA": l["TVA"],
+                "Garder": l["etat"] == lec.SUR, "Sans TVA": l["etat"] == lec.RELEVE, "Tiers": f["Tiers"], "TVA": l["TVA"],
                 "TTC": l["TTC"] if l["TTC"] is not None else f["TTC"], "HT": l["HT"], "Lecture": l["etat"],
                 "Voir": f["Url"] or None, "Date": f["Date"], "Détail": l["detail"]} for d, f, l in attente])
             tab_v["Date"] = pd.to_datetime(tab_v["Date"])
@@ -2291,9 +2292,10 @@ if page == "dossier":
                 tab_v[m_] = pd.to_numeric(tab_v[m_], errors="coerce").astype(float)
             ed_v = st.data_editor(
                 tab_v, hide_index=True, num_rows="fixed", width="stretch", disabled=["Lecture", "Voir", "Détail"],
-                key="tva_val_" + hashlib.sha1("|".join(d["id"] for d, *_ in attente).encode()).hexdigest()[:12],
+                key=f"tva_val_{ss.setdefault('tva_val_n', 0)}_" + hashlib.sha1("|".join(d["id"] for d, *_ in attente).encode()).hexdigest()[:12],
                 column_config={
                     "Garder": st.column_config.CheckboxColumn("Garder", width="small"),
+                    "Sans TVA": st.column_config.CheckboxColumn("Sans TVA", width="small"),
                     "Tiers": st.column_config.TextColumn("Fournisseur"),
                     **{m_: st.column_config.NumberColumn(m_, format="%.2f €", step=0.01) for m_ in dc.MONTANTS},
                     "Voir": st.column_config.LinkColumn("Voir", display_text="Ouvrir", width="small"),
@@ -2301,6 +2303,11 @@ if page == "dossier":
             gardees, refus = [], []
             for i, (d, f, _) in enumerate(attente):
                 r_ = ed_v.iloc[i]
+                if bool(r_["Sans TVA"]):
+                    total_ = dc.nombre(r_["TTC"])
+                    gardees.append({**f, "Tiers": dc.texte(r_["Tiers"]), "Date": dc.en_date(r_["Date"]), "HT": total_, "TVA": 0.0,
+                                    "TTC": total_})
+                    continue
                 if not bool(r_["Garder"]):
                     continue
                 neuf = dc.completer({**f, "Tiers": dc.texte(r_["Tiers"]), "Date": dc.en_date(r_["Date"]),
@@ -2326,6 +2333,7 @@ if page == "dossier":
             if b2.button("Relire ces documents", icon=":material/refresh:", width="stretch", key="tva_relire"):
                 for d, *_ in attente:
                     lues.pop(d["id"], None)
+                ss["tva_val_n"] += 1
                 st.rerun()
 
         # --- résultat

@@ -314,7 +314,7 @@ _A_CONFIRMER = (
     ("Véhicule : dépend s'il est utilitaire ou de tourisme",
      "siligom|norauto|feu vert|speedy|midas|euromaster|garage|pneus?|hertz|europcar|avis|sixt|renault|peugeot|citroen"),
     ("Logement : souvent non récupérable pour le personnel et le dirigeant",
-     "hotels?|ibis|booking|airbnb|gites?|camping|formule 1|premiere classe|campanile|b&b"),
+     "hotels?|hotellerie|hebergements?|ibis|booking|airbnb|gites?|camping|formule 1|premiere classe|campanile|b&b"),
     ("Cadeau : récupérable seulement sous conditions", "cadeaux?|fleuriste|parfumerie"))
 
 
