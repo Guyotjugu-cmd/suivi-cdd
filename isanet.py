@@ -225,6 +225,37 @@ def _ranger(reg: Registre, onglet: str, champs: dict, entreprise: str, lignes: l
     reg.remplacer(onglet, colonnes, gardees + neuves)
 
 
+RANGEMENTS = ((ONGLET_VENTES, CHAMPS_VENTE), (ONGLET_ARTICLES, CHAMPS_ARTICLE), (ONGLET_ECR_VENTES, CHAMPS_ECRITURE),
+              (ONGLET_ECR_BANQUE, CHAMPS_ECRITURE), (ONGLET_DEVIS, CHAMPS_DEVIS), (ONGLET_CONTACTS, CHAMPS_CONTACT))
+
+
+def retirer(reg: Registre, entreprise: str) -> int:
+    """Efface tout ce qui a été importé d'Isanet pour une entreprise. Les autres entreprises, les factures scannées
+    et la fiche entreprise ne sont pas touchées. Renvoie le nombre de lignes retirées."""
+    n = 0
+    for onglet, champs in RANGEMENTS:
+        avant = reg.lire(onglet)
+        gardees = [l for l in avant if not _meme(l.get("Entreprise"), entreprise)]
+        if len(gardees) < len(avant):
+            reg.remplacer(onglet, ["Entreprise", *champs], gardees)
+            n += len(avant) - len(gardees)
+    return n
+
+
+def deja_ailleurs(imp: dict, entreprise: str, ventes: list[dict], devis: list[dict], contacts_: list[dict]) -> list[str]:
+    """Autres entreprises qui ont déjà au moins la moitié de cet import : sans doute une erreur d'entreprise."""
+    out = set()
+    for lignes, connues, ident, nom in ((imp["ventes"], ventes, "Facture", "Client"), (imp["devis"], devis, "Devis", "Client"),
+                                        (imp["contacts"], contacts_, "Id", "Nom")):
+        arrivent = {(x[ident], cle(x[nom])) for x in lignes}
+        par: dict[str, set] = defaultdict(set)
+        for x in connues:
+            if not _meme(x["Entreprise"], entreprise):
+                par[x["Entreprise"]].add((x[ident], cle(x[nom])))
+        out |= {e for e, l in par.items() if arrivent and len(arrivent & l) * 2 >= len(arrivent)}
+    return sorted(out)
+
+
 def enregistrer(reg: Registre, entreprise: str, imp: dict, tout: bool = False) -> None:
     if imp["ventes"]:
         _ranger(reg, ONGLET_VENTES, CHAMPS_VENTE, entreprise, imp["ventes"], tout)

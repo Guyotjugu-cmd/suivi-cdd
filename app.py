@@ -1911,8 +1911,10 @@ def euros(v: float) -> str:
 if page == "dossier":
     entete("Dossier comptable", AUJOURDHUI)
     barre_contexte()
+    # place réservée : quand le message disparaît, la page ne se décale pas (sinon les volets ouverts se referment)
+    zone_msg = st.empty()
     if msg := ss.pop("dossier_ok", None):
-        st.success(msg, icon=":material/check_circle:")
+        zone_msg.success(msg, icon=":material/check_circle:")
     ss.setdefault("dossier_version", 0)
     v_d = ss["dossier_version"]
     try:
@@ -2036,6 +2038,9 @@ if page == "dossier":
                                    "vide : " + ", ".join(imp["illisibles"][:5]))
                     if imp["ignorees"]:
                         st.caption("Pages non utilisées pour l'instant : " + ", ".join(imp["ignorees"]) + ".")
+                    if ailleurs := isa.deja_ailleurs(imp, nom, toutes_isa[0], toutes_isa[4], toutes_isa[5]):
+                        st.error(f"Attention : ces données sont déjà enregistrées pour {', '.join(ailleurs)}. Êtes-vous sûr "
+                                 f"qu'elles sont bien à {nom} ?", icon=":material/warning:")
                     tout_i = st.toggle("Ces exports sont complets : retirer de ROTTA ce qui n'y est plus",
                                        key=f"isa_tout_{ss['isa_n']}",
                                        disabled=not (ventes_e or devis_e or fiches_e),
@@ -2056,6 +2061,28 @@ if page == "dossier":
                                                   (len(imp["devis"]), f"{len(imp['devis'])} devis"),
                                                   (len(imp["contacts"]), pluriel(len(imp["contacts"]), "contact"))) if n_) + "."
                             st.rerun()
+        contenu_i = [t_ for n_, t_ in ((len(ventes_e), pluriel(len(ventes_e), "facture")), (len(devis_e), f"{len(devis_e)} devis"),
+                                       (len(fiches_e), pluriel(len(fiches_e), "contact")),
+                                       (len(articles_e), pluriel(len(articles_e), "ligne") + " d'articles"),
+                                       (len(ecr_v) + len(ecr_b), pluriel(len(ecr_v) + len(ecr_b), "écriture"))) if n_]
+        if contenu_i:
+            with st.expander(f"Mauvais fichier ? Retirer l'import de {nom}", icon=":material/delete:"):
+                st.markdown(f"Sera effacé de ROTTA pour **{html.escape(nom)}** : {', '.join(contenu_i)}.")
+                st.caption("Rien ne change dans Isanet, ni pour les autres entreprises. Les documents, les salariés et la fiche "
+                           "entreprise restent en place. Pour revenir en arrière, il suffit de redéposer le fichier.")
+                sur_i = st.checkbox(f"Oui, je veux retirer l'import de {nom}", key=f"isa_sur_{nom}_{v_d}")
+                if st.button(f"Retirer l'import de {nom}", icon=":material/delete:", width="stretch", key="isa_ret",
+                             disabled=not sur_i):
+                    try:
+                        with st.spinner("Suppression…"):
+                            isa.retirer(registre, nom)
+                    except Exception as err:  # noqa: BLE001
+                        st.error(f"Suppression impossible : {err}")
+                    else:
+                        ss["dossier_version"] += 1
+                        ss["dossier_ok"] = f"Import Isanet de {nom} retiré."
+                        st.rerun()
+
         EUR_V = lambda *cols: {x: st.column_config.NumberColumn(x, format="euro") for x in cols}  # noqa: E731
         coord_v = isa.coordonnees(fiches_e, ventes_e)
 
