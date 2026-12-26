@@ -104,6 +104,8 @@ st.markdown(
         border-radius: 99px; }
     /* TVA : barre découpée par taux, puis une ligne par taux */
     .affiche .parts { display: flex; gap: 2px; height: 12px; margin-top: 1rem; border-radius: 99px; overflow: hidden; }
+    .affiche .reste { margin: 0.9rem 0 0; padding-top: 0.7rem; border-top: 1px solid #E4EAF3; color: #4A5A75; font-size: 0.95rem; }
+    .affiche .reste b { color: var(--nuit); font-size: 1.1rem; }
     .affiche .taux { display: flex; flex-wrap: wrap; gap: 0.7rem 2rem; margin-top: 0.8rem; }
     .affiche .taux p { margin: 0; color: #4A5A75; font-size: 0.9rem; }
     .affiche .taux b { color: var(--nuit); font-size: 1.05rem; }
@@ -2559,8 +2561,25 @@ if page == "dossier":
             tva_an = {a: isa.tva_par_mois(ventes_e, ecr_b, a) for a in annees_tva}
             encaissee_v = round(sum(sum(m["encaissee"]) for m in tva_an.values()), 2)
 
+            # TVA des achats : documents archivés + montants enregistrés dans « TVA des achats »
+            docs_t = None
+            if C.DRIVE_URL and C.DRIVE_JETON:
+                try:  # sans attendre le Drive
+                    docs_t = deja_lu("docs", nom)
+                except drive.ErreurDrive:
+                    pass
+            if docs_t is not None:
+                paires_t = [(dc.facture(d, saisies_d.get(d["id"])), genre_doc(d)) for d in docs_t.get("fichiers", [])
+                            if d.get("id") and d.get("axe", "factures") == "factures"]
+            else:
+                paires_t = [(dc.facture({"id": i_, "nom": dc.texte(x.get("Document"))}, x), "") for i_, x in saisies_d.items()
+                            if config.meme_entreprise(dc.texte(x.get("Entreprise")), nom)]
+            calcul_t = dc.tva_achats([(f, g_) for f, g_ in paires_t if f["Date"] and f["Date"].year in annees_tva])
+            tva_ach, connus_t = calcul_t["retenue"], len(calcul_t["lignes"])
+            tva_due, nom_due = (encaissee_v, "encaissée") if ecr_b else (k_v["tva"], "facturée")
+
             def carte_tva() -> None:
-                """TVA facturée, TVA encaissée et répartition du chiffre d'affaires par taux."""
+                """TVA facturée, encaissée, récupérable sur les achats, et répartition du chiffre d'affaires par taux."""
                 teintes = COULEURS_GRAPHE + ["#6B7A93", "#A9B4C6"]
                 couleur = {l["Taux"]: ("#A9B4C6" if l["_taux"] == 0 else teintes[i % 4]) for i, l in enumerate(taux_v)}
                 barre = "".join(f'<div style="width:{l["Part"]:.2f}%;background:{couleur[l["Taux"]]}"></div>'
@@ -2569,13 +2588,20 @@ if page == "dossier":
                     f'<p><i style="background:{couleur[l["Taux"]]}"></i><b>{html.escape(l["Taux"])}</b> · {l["Part"]:.0f} % des '
                     f'ventes<br>{ind.fmt_eur(l["Base HT"] or 0, 0)} HT'
                     + (f' → <b>{ind.fmt_eur(l["TVA"], 0)}</b> de TVA' if l["TVA"] else "") + "</p>" for l in taux_v)
-                droite = (f'<div class="droite"><p class="petit">TVA ENCAISSÉE</p><p class="moyen">{ind.fmt_eur(encaissee_v, 0)}'
+                milieu = (f'<div><p class="petit">TVA ENCAISSÉE</p><p class="moyen">{ind.fmt_eur(encaissee_v, 0)}'
                           '</p><p class="detail">déjà payée par les clients</p></div>') if ecr_b else ""
+                sous = ([f"sur {pluriel(connus_t, 'achat')}"] if connus_t else ["aucune TVA d'achat enregistrée"])
+                if calcul_t["confirmer"]:
+                    sous.append(f"+ {ind.fmt_eur(calcul_t['confirmer'], 0)} à confirmer")
+                droite = (f'<div class="droite"><p class="petit">TVA RÉCUPÉRABLE ESTIMÉE</p><p class="moyen">'
+                          f'{ind.fmt_eur(tva_ach, 0) if connus_t else "—"}</p><p class="detail">{" · ".join(sous)}</p></div>')
+                reste = (f'<p class="reste">TVA {nom_due} − TVA récupérable = <b>{ind.fmt_eur(tva_due - tva_ach, 0)}</b> '
+                         'environ, à faire confirmer par le cabinet</p>') if connus_t else ""
                 st.markdown(
                     f'''<div class="affiche"><div class="ligne-haut"><span class="tag">TVA</span>
                       <span class="quoi">{"TOUTES LES ANNÉES" if an_v == "Toutes" else an_v}</span></div>
                       <div class="corps"><div><p class="petit">TVA FACTURÉE</p><p class="gros">{ind.fmt_eur(k_v["tva"], 0)}</p>
-                        <p class="detail">sur {ind.fmt_eur(k_v["ht"], 0)} HT de ventes</p></div>{droite}</div>
+                        <p class="detail">sur {ind.fmt_eur(k_v["ht"], 0)} HT de ventes</p></div>{milieu}{droite}</div>{reste}
                       <div class="parts">{barre}</div><div class="taux">{lignes_t}</div></div>''', unsafe_allow_html=True)
 
             def vue_tva() -> None:
@@ -2590,39 +2616,25 @@ if page == "dossier":
                 g.markdown(f"##### Période par période · {a_t}")
                 pas = d_.segmented_control("Découpage", ["Mois", "Trimestre"], default="Mois", key="tva_pas",
                                            label_visibility="collapsed") or "Mois"
-                m_t = tva_an[a_t]
+                m_t = {**tva_an[a_t], "recuperable": [calcul_t["par_mois"].get((a_t, i + 1), 0.0) for i in range(12)]}
                 if pas == "Mois":
                     noms_t = [m.capitalize() for m in MOIS_COURTS]
-                    f_t, e_t = m_t["facturee"], m_t["encaissee"]
+                    f_t, e_t, r_t = m_t["facturee"], m_t["encaissee"], m_t["recuperable"]
                 else:
                     noms_t = [f"T{i + 1}" for i in range(4)]
-                    f_t, e_t = ([round(sum(m_t[x][i:i + 3]), 2) for i in range(0, 12, 3)] for x in ("facturee", "encaissee"))
-                tab_t = pd.DataFrame({"Période": noms_t, "Facturée": f_t, "Encaissée": e_t})
-                series = ["Facturée", "Encaissée"] if ecr_b else ["Facturée"]
-                st.bar_chart(tab_t, x="Période", y=series, color=["#6B7A93", "#1E9E8C"][:len(series)], stack=False, sort=False,
+                    f_t, e_t, r_t = ([round(sum(m_t[x][i:i + 3]), 2) for i in range(0, 12, 3)]
+                                     for x in ("facturee", "encaissee", "recuperable"))
+                tab_t = pd.DataFrame({"Période": noms_t, "Facturée": f_t, "Encaissée": e_t, "Récupérable": r_t})
+                tab_t["Différence"] = (tab_t["Encaissée" if ecr_b else "Facturée"] - tab_t["Récupérable"]).round(2)
+                teinte_t = {"Facturée": "#6B7A93", "Encaissée": "#1E9E8C", "Récupérable": "#D9694A"}
+                series = ["Facturée"] + (["Encaissée"] if ecr_b else []) + (["Récupérable"] if connus_t else [])
+                st.bar_chart(tab_t, x="Période", y=series, color=[teinte_t[x] for x in series], stack=False, sort=False,
                              x_label="", y_label="€ de TVA", height=260)
                 with st.expander("Voir les montants", icon=":material/table_rows:"):
-                    st.dataframe(tab_t[["Période", *series]], hide_index=True, width="stretch", column_config=EUR_V(*series))
-                docs_t = None
-                if C.DRIVE_URL and C.DRIVE_JETON:
-                    try:  # sans attendre le Drive
-                        docs_t = deja_lu("docs", nom)
-                    except drive.ErreurDrive:
-                        pass
-                if docs_t is not None:
-                    paires_t = [(dc.facture(d, saisies_d.get(d["id"])), genre_doc(d)) for d in docs_t.get("fichiers", [])
-                                if d.get("id") and d.get("axe", "factures") == "factures"]
-                else:
-                    paires_t = [(dc.facture({"id": i_, "nom": dc.texte(x.get("Document"))}, x), "") for i_, x in saisies_d.items()
-                                if config.meme_entreprise(dc.texte(x.get("Entreprise")), nom)]
-                calcul_t = dc.tva_achats([(f, g_) for f, g_ in paires_t if f["Date"] and f["Date"].year in annees_tva])
-                tva_ach, connus_t = calcul_t["retenue"], len(calcul_t["lignes"])
-                section("Achats et reste estimé")
-                c = st.columns(3)
-                c[0].metric("TVA encaissée" if ecr_b else "TVA facturée", euros(encaissee_v if ecr_b else k_v["tva"]))
-                c[1].metric("TVA récupérable estimée", euros(tva_ach), help="Le détail est dans la partie « TVA des achats ».")
-                c[2].metric("Différence", euros((encaissee_v if ecr_b else k_v["tva"]) - tva_ach) if connus_t else "—",
-                            help="Se calcule dès qu'une TVA d'achat est saisie.")
+                    cols_t = series + (["Différence"] if connus_t else [])
+                    st.dataframe(tab_t[["Période", *cols_t]], hide_index=True, width="stretch", column_config=EUR_V(*cols_t))
+                    if connus_t:
+                        st.caption(f"Différence = TVA {nom_due} − TVA récupérable estimée. Un achat est compté au mois de sa facture.")
                 carte("info", "CE N'EST PAS UNE DÉCLARATION",
                       (f"{pluriel(connus_t, 'achat')} avec une TVA connue, {calcul_t['sans']} sans, et "
                        f"{euros(calcul_t['confirmer'])} de TVA à confirmer, pas encore déduits. " if connus_t else
