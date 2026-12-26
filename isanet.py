@@ -496,13 +496,59 @@ def desequilibres(ecritures: list[dict]) -> list[str]:
     return sorted(f for f, x in s.items() if abs(x) > 0.02)
 
 
-def tva_par_taux(ecr_ventes: list[dict]) -> list[dict]:
-    """TVA facturée, par libellé de compte 4457 (« TVA 20% », « TVA 5.5% »…)."""
+def _taux(libelle: str) -> float | None:
+    """« TVA 5.5% » -> 5.5"""
+    m = re.search(r"(\d+(?:[.,]\d+)?)\s*%", libelle)
+    return float(m[1].replace(",", ".")) if m else None
+
+
+def tva_par_taux(ventes: list[dict], ecr_ventes: list[dict]) -> list[dict]:
+    """[{Taux, Base HT, TVA, Part}] du plus gros au plus petit. Le taux vient des comptes 4457 des écritures ; la base en
+    est déduite. Ce qui reste du HT facturé n'a pas de TVA. Sans écritures pour ces factures : liste vide."""
+    nums = {v["Facture"] for v in ventes if comptee(v)}
     t: dict[str, float] = defaultdict(float)
+    ht = 0.0
     for e in ecr_ventes:
+        if e["Facture"] not in nums:
+            continue
+        montant = (e["Crédit"] or 0) - (e["Débit"] or 0)
         if e["Compte"].startswith("4457"):
-            t[e["Libellé"] or e["Compte"]] += (e["Crédit"] or 0) - (e["Débit"] or 0)
-    return [{"Taux": k, "TVA facturée": round(x, 2)} for k, x in sorted(t.items(), key=lambda kv: -kv[1])]
+            t[e["Libellé"] or e["Compte"]] += montant
+        elif e["Compte"][:1] in ("7", "6"):
+            ht += montant  # ventes, remises et escomptes déduits
+    if not t and not ht:
+        return []
+    out = []
+    for lib, tva in t.items():
+        x = _taux(lib)
+        out.append({"Taux": f"{x:g} %".replace(".", ",") if x else lib, "_taux": x, "Base HT": round(tva / x * 100, 2) if x else None,
+                    "TVA": round(tva, 2)})
+    if all(l["Base HT"] is not None for l in out):
+        reste = round(ht - sum(l["Base HT"] for l in out), 2)
+        if reste > max(1.0, 0.001 * abs(ht)):  # en dessous : arrondis
+            out.append({"Taux": "Sans TVA", "_taux": 0.0, "Base HT": reste, "TVA": 0.0})
+    total = sum(l["Base HT"] or 0 for l in out)
+    for l in out:
+        l["Part"] = (l["Base HT"] or 0) / total * 100 if total > 0 else 0.0
+    return sorted(out, key=lambda l: -(l["Base HT"] or 0))
+
+
+def tva_par_mois(ventes: list[dict], banque: list[dict], annee: int) -> dict[str, list[float]]:
+    """TVA de l'année, mois par mois : « facturée » (date de facture) et « encaissée » (part de TVA de chaque règlement,
+    au mois où il est reçu). Pour des services, c'est en principe l'encaissement qui compte, sauf option pour les débits."""
+    facturee, encaissee = [0.0] * 12, [0.0] * 12
+    ratio = {}
+    for v in ventes:
+        if not comptee(v):
+            continue
+        if v["Date"] and v["Date"].year == annee:
+            facturee[v["Date"].month - 1] += v["TVA"] or 0
+        if v["TTC"]:
+            ratio[v["Facture"]] = (v["TVA"] or 0) / v["TTC"]
+    for x in reglements(banque):
+        if x["Date"] and x["Date"].year == annee and x["Facture"] in ratio:
+            encaissee[x["Date"].month - 1] += x["Montant"] * ratio[x["Facture"]]
+    return {"facturee": [round(x, 2) for x in facturee], "encaissee": [round(x, 2) for x in encaissee]}
 
 
 def points(ventes: list[dict], jour: date | None = None, banque: list[dict] = ()) -> list[tuple[str, str, str]]:

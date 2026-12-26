@@ -101,6 +101,12 @@ st.markdown(
     .affiche .barre { height: 6px; background: #E4EAF3; border-radius: 99px; margin-top: 1rem; overflow: hidden; }
     .affiche .barre div { height: 100%; background: linear-gradient(90deg, var(--or-fonce), var(--or));
         border-radius: 99px; }
+    /* TVA : barre découpée par taux, puis une ligne par taux */
+    .affiche .parts { display: flex; gap: 2px; height: 12px; margin-top: 1rem; border-radius: 99px; overflow: hidden; }
+    .affiche .taux { display: flex; flex-wrap: wrap; gap: 0.7rem 2rem; margin-top: 0.8rem; }
+    .affiche .taux p { margin: 0; color: #4A5A75; font-size: 0.9rem; }
+    .affiche .taux b { color: var(--nuit); font-size: 1.05rem; }
+    .affiche .taux i { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 0.45rem; }
     /* Tuiles (entreprises, mois) */
     [class*="st-key-tuile_"], [class*="st-key-choix_"] { background: #FFFFFF; border-radius: 18px !important;
         box-shadow: 0 4px 16px rgba(23, 42, 73, 0.06); }
@@ -191,6 +197,7 @@ st.markdown(
             text-overflow: clip; }
         .affiche .tag, .affiche .quoi { white-space: nowrap; }
         .affiche .quand { display: none; }
+        .affiche .droite { text-align: left; }
         .st-key-nav button [data-testid="stIconMaterial"] { font-size: 1.45rem !important; }
         /* en-têtes plus compacts */
         .entete { gap: 0.6rem; margin-bottom: 0.7rem; }
@@ -2186,16 +2193,87 @@ if page == "dossier":
             c[1].metric("Encaissé TTC", ind.fmt_eur(k_v["encaisse"], 0))
             c[2].metric("À encaisser TTC", ind.fmt_eur(k_v["a_encaisser"], 0))
             c[3].metric("En retard TTC", ind.fmt_eur(k_v["retard"], 0))
-            infos = [pluriel(k_v["nb"], "facture"), f"TVA facturée {ind.fmt_eur(k_v['tva'], 0)}"]
+            infos = [pluriel(k_v["nb"], "facture")]
             if k_v["delai"] is not None:
                 infos.append(f"payées en {pluriel(k_v['delai'], 'jour')} en moyenne")
-            st.caption(" · ".join(infos) + ". La TVA à payer n'est pas calculée : il manque la TVA des achats.")
+            st.caption(" · ".join(infos) + " · le détail de la TVA a son onglet.")
             if an_v != "Toutes" and (ev := isa.evolution(ventes_e, an_v)):
                 diff_v = (ev[0] - ev[1]) / ev[1] * 100
                 carte("ok" if diff_v >= 0 else "warning", f"ÉVOLUTION AU {ev[2]:%d/%m}",
                       f"{ind.fmt_eur(ev[0], 0)} HT, contre {ind.fmt_eur(ev[1], 0)} sur la même période en {an_v - 1} "
                       f"({diff_v:+.0f} %).")
-            o_v = st.tabs(["Vue d'ensemble", "Retards", "Règlements", "Devis", "Clients", "Articles", "Contacts"])
+            taux_v = isa.tva_par_taux(vs, ecr_v)
+            annees_tva = annees_v if an_v == "Toutes" else [an_v]
+            tva_an = {a: isa.tva_par_mois(ventes_e, ecr_b, a) for a in annees_tva}
+            encaissee_v = round(sum(sum(m["encaissee"]) for m in tva_an.values()), 2)
+
+            def carte_tva() -> None:
+                """TVA facturée, TVA encaissée et répartition du chiffre d'affaires par taux."""
+                teintes = COULEURS_GRAPHE + ["#6B7A93", "#A9B4C6"]
+                couleur = {l["Taux"]: ("#A9B4C6" if l["_taux"] == 0 else teintes[i % 4]) for i, l in enumerate(taux_v)}
+                barre = "".join(f'<div style="width:{l["Part"]:.2f}%;background:{couleur[l["Taux"]]}"></div>'
+                                for l in taux_v if l["Part"] > 0)
+                lignes_t = "".join(
+                    f'<p><i style="background:{couleur[l["Taux"]]}"></i><b>{html.escape(l["Taux"])}</b> · {l["Part"]:.0f} % des '
+                    f'ventes<br>{ind.fmt_eur(l["Base HT"] or 0, 0)} HT'
+                    + (f' → <b>{ind.fmt_eur(l["TVA"], 0)}</b> de TVA' if l["TVA"] else "") + "</p>" for l in taux_v)
+                droite = (f'<div class="droite"><p class="petit">TVA ENCAISSÉE</p><p class="moyen">{ind.fmt_eur(encaissee_v, 0)}'
+                          '</p><p class="detail">déjà payée par les clients</p></div>') if ecr_b else ""
+                st.markdown(
+                    f'''<div class="affiche"><div class="ligne-haut"><span class="tag">TVA</span>
+                      <span class="quoi">{"TOUTES LES ANNÉES" if an_v == "Toutes" else an_v}</span></div>
+                      <div class="corps"><div><p class="petit">TVA FACTURÉE</p><p class="gros">{ind.fmt_eur(k_v["tva"], 0)}</p>
+                        <p class="detail">sur {ind.fmt_eur(k_v["ht"], 0)} HT de ventes</p></div>{droite}</div>
+                      <div class="parts">{barre}</div><div class="taux">{lignes_t}</div></div>''', unsafe_allow_html=True)
+
+            def vue_tva() -> None:
+                carte_tva()
+                if not taux_v:
+                    st.caption("Le détail par taux vient de la page « comptable-vente » de l'export : réimportez le fichier "
+                               "Isanet avec toutes ses pages.")
+                if not ecr_b:
+                    st.caption("La TVA encaissée vient de la page « comptable-banque » de l'export.")
+                a_t = annees_tva[0]
+                g, d_ = st.columns([3, 2], vertical_alignment="bottom")
+                g.markdown(f"##### Période par période · {a_t}")
+                pas = d_.segmented_control("Découpage", ["Mois", "Trimestre"], default="Mois", key="tva_pas",
+                                           label_visibility="collapsed") or "Mois"
+                m_t = tva_an[a_t]
+                if pas == "Mois":
+                    noms_t = [m.capitalize() for m in MOIS_COURTS]
+                    f_t, e_t = m_t["facturee"], m_t["encaissee"]
+                else:
+                    noms_t = [f"T{i + 1}" for i in range(4)]
+                    f_t, e_t = ([round(sum(m_t[x][i:i + 3]), 2) for i in range(0, 12, 3)] for x in ("facturee", "encaissee"))
+                tab_t = pd.DataFrame({"Période": noms_t, "Facturée": f_t, "Encaissée": e_t})
+                series = ["Facturée", "Encaissée"] if ecr_b else ["Facturée"]
+                st.bar_chart(tab_t, x="Période", y=series, color=["#6B7A93", "#1E9E8C"][:len(series)], stack=False, sort=False,
+                             x_label="", y_label="€ de TVA", height=260)
+                with st.expander("Voir les montants", icon=":material/table_rows:"):
+                    st.dataframe(tab_t[["Période", *series]], hide_index=True, width="stretch", column_config=EUR_V(*series))
+                achats_t = [f for f in saisies_d.values() if config.meme_entreprise(dc.texte(f.get("Entreprise")), nom)
+                            and sheets.cle(dc.texte(f.get("Sens"))) != "vente" and (j_ := dc.en_date(f.get("Date")))
+                            and j_.year in annees_tva and dc.nombre(f.get("TVA"))]
+                tva_ach = sum(dc.nombre(f.get("TVA")) for f in achats_t)
+                section("Achats et reste estimé")
+                c = st.columns(3)
+                c[0].metric("TVA encaissée" if ecr_b else "TVA facturée", euros(encaissee_v if ecr_b else k_v["tva"]))
+                c[1].metric("TVA des achats saisis", euros(tva_ach), help="Factures d'achat complétées dans « Factures du mois ».")
+                c[2].metric("Différence", euros((encaissee_v if ecr_b else k_v["tva"]) - tva_ach) if achats_t else "—",
+                            help="Se calcule dès qu'une TVA d'achat est saisie.")
+                carte("info", "CE N'EST PAS UNE DÉCLARATION",
+                      (f"Seulement {pluriel(len(achats_t), 'achat')} avec TVA saisi{'s' if len(achats_t) > 1 else ''} : la "
+                       "différence est trop haute tant qu'il en manque. " if achats_t else
+                       "Aucun achat avec TVA n'est saisi : le reste à payer ne peut pas être estimé. ")
+                      + "Pour des services, la TVA est en principe due quand le client paie, sauf option « débits ». Le cabinet "
+                        "confirme la règle suivie et les montants à déclarer.")
+                reduits = [l for l in taux_v if l["_taux"] and l["_taux"] < 20]
+                if reduits:
+                    carte("warning", "TAUX RÉDUIT À FAIRE CONFIRMER",
+                          " ; ".join(f"{ind.fmt_eur(l['Base HT'], 0)} HT facturés à {l['Taux']}" for l in reduits)
+                          + ". Demandez au cabinet si ce taux convient bien aux travaux concernés.")
+
+            o_v = st.tabs(["Vue d'ensemble", "TVA", "Retards", "Règlements", "Devis", "Clients", "Articles", "Contacts"])
             clients_v = isa.par_client(vs)
             with o_v[0]:
                 if an_v == "Toutes":
@@ -2208,17 +2286,16 @@ if page == "dossier":
                                         "HT": isa.par_mois(ventes_e, an_v)})
                 st.bar_chart(g_v, x="Période", y="HT", color=COULEURS_GRAPHE[0], sort=False, x_label="", y_label="€ HT",
                              height=260)
+                carte_tva()
                 st.markdown("##### Points à vérifier")
                 pts = isa.points(vs, banque=ecr_b)
                 for niveau, tag, t_ in pts:
                     carte(niveau, tag, t_)
                 if not pts:
                     carte("ok", "RIEN À SIGNALER", "Aucun point particulier sur ces factures.")
-                nums_v = {v["Facture"] for v in vs if isa.comptee(v)}
-                if taux_v := isa.tva_par_taux([e for e in ecr_v if e["Facture"] in nums_v]):
-                    st.markdown("##### TVA facturée par taux")
-                    st.dataframe(pd.DataFrame(taux_v), hide_index=True, width="stretch", column_config=EUR_V("TVA facturée"))
             with o_v[1]:
+                vue_tva()
+            with o_v[2]:
                 rets = isa.en_retard(vs)
                 if not rets:
                     st.caption("Aucune facture échue à encaisser.")
@@ -2229,7 +2306,7 @@ if page == "dossier":
                                  hide_index=True, width="stretch", column_config={
                                      "Échéance": st.column_config.DateColumn(format="DD/MM/YYYY"),
                                      "Retard": st.column_config.NumberColumn(format="%d j"), **EUR_V("Reste")})
-            with o_v[2]:
+            with o_v[3]:
                 nums_r = {v["Facture"] for v in vs}
                 regl = [x for x in isa.reglements(ecr_b) if x["Facture"] in nums_r]
                 if not regl:
@@ -2253,9 +2330,9 @@ if page == "dossier":
                             "Avance": st.column_config.NumberColumn(format="%d j"), **EUR_V("Montant")})
                     else:
                         st.caption("Aucune.")
-            with o_v[3]:
-                vue_devis(an_v)
             with o_v[4]:
+                vue_devis(an_v)
+            with o_v[5]:
                 top = clients_v[:10]
                 if top:
                     st.bar_chart(pd.DataFrame(top), x="Client", y="HT", horizontal=True, sort="-HT",
@@ -2265,14 +2342,14 @@ if page == "dossier":
                     st.dataframe(pd.DataFrame(clients_v), hide_index=True, width="stretch", column_config={
                         "Part": st.column_config.NumberColumn("Part du CA", format="%.1f %%"),
                         "Reste": st.column_config.NumberColumn("Reste TTC", format="euro"), **EUR_V("HT")})
-            with o_v[5]:
+            with o_v[6]:
                 arts = isa.par_article(articles_e, {v["Facture"] for v in vs if isa.comptee(v)})
                 if arts:
                     st.dataframe(pd.DataFrame(arts), hide_index=True, width="stretch", column_config={
                         "Quantité": st.column_config.NumberColumn(format="%g"), **EUR_V("HT")})
                 else:
                     st.caption("Aucun article importé pour ces factures.")
-            with o_v[6]:
+            with o_v[7]:
                 vue_contacts()
 
     elif not (C.DRIVE_URL and C.DRIVE_JETON):
