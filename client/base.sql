@@ -56,6 +56,20 @@ create table public.salaries (
   unique (entreprise_id, nom)
 );
 
+-- Fiche du salarié : ses contrats. Volontairement ni numéro de sécurité sociale, ni IBAN, ni adresse personnelle.
+create table public.contrats (
+  id uuid primary key default gen_random_uuid(),
+  entreprise_id uuid not null,
+  salarie_id uuid not null,
+  type text not null check (type in ('CDD', 'CDD saisonnier', 'CDI', 'Apprentissage', 'Autre')),
+  debut date not null,
+  fin date check (fin >= debut),
+  poste text not null default '',
+  lieu text not null default '',
+  unique (salarie_id, debut),
+  foreign key (entreprise_id, salarie_id) references public.salaries (entreprise_id, id) on delete cascade
+);
+
 create table public.heures (
   entreprise_id uuid not null,
   salarie_id uuid not null,
@@ -69,6 +83,8 @@ create table public.heures (
 create table public.documents (
   id uuid primary key default gen_random_uuid(),
   entreprise_id uuid not null references public.entreprises on delete cascade,
+  salarie_id uuid,  -- vide pour une facture
+  foreign key (entreprise_id, salarie_id) references public.salaries (entreprise_id, id),
   categorie text not null check (categorie in ('bulletin', 'contrat', 'facture')),
   nom text not null,
   ajoute_le timestamptz not null default now(),
@@ -202,7 +218,8 @@ grant execute on all functions in schema prive to authenticated;
 
 grant select, insert, update, delete on public.entreprises, public.fiches, public.membres, public.partages,
   public.salaries, public.heures, public.documents, public.chiffres_mois, public.ventes_par_client,
-  public.factures_a_encaisser, public.devis_en_attente, public.couts_salaries to authenticated;  -- limité par les règles ci-dessous
+  public.factures_a_encaisser, public.devis_en_attente, public.couts_salaries, public.contrats
+  to authenticated;  -- limité par les règles ci-dessous
 grant select, delete on public.propositions to authenticated;
 grant insert (genre, champ, valeur, salarie_id, mois, jours, heures_jour) on public.propositions to authenticated;
 grant update (etat, decide_le) on public.propositions to authenticated;
@@ -215,18 +232,18 @@ declare t text;
 begin
   foreach t in array array['entreprises', 'fiches', 'membres', 'gestionnaires', 'partages', 'salaries', 'heures',
                            'documents', 'propositions', 'chiffres_mois', 'ventes_par_client', 'factures_a_encaisser',
-                           'devis_en_attente', 'couts_salaries', 'envois'] loop
+                           'devis_en_attente', 'couts_salaries', 'envois', 'contrats'] loop
     execute format('alter table public.%I enable row level security', t);
   end loop;
   -- le gestionnaire peut tout, sauf nommer d'autres gestionnaires
   foreach t in array array['entreprises', 'fiches', 'membres', 'partages', 'salaries', 'heures', 'documents',
                            'propositions', 'chiffres_mois', 'ventes_par_client', 'factures_a_encaisser',
-                           'devis_en_attente', 'couts_salaries', 'envois'] loop
+                           'devis_en_attente', 'couts_salaries', 'envois', 'contrats'] loop
     execute format('create policy gestionnaire on public.%I to authenticated
                     using ((select prive.est_gestionnaire())) with check ((select prive.est_gestionnaire()))', t);
   end loop;
   -- le client lit son entreprise
-  foreach t in array array['fiches', 'partages', 'salaries', 'heures', 'propositions', 'envois'] loop
+  foreach t in array array['fiches', 'partages', 'salaries', 'heures', 'propositions', 'envois', 'contrats'] loop
     execute format('create policy client_lit on public.%I for select to authenticated
                     using (entreprise_id = (select prive.mon_entreprise()))', t);
   end loop;

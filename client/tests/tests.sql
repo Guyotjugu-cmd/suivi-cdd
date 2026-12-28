@@ -52,6 +52,7 @@ insert into public.factures_a_encaisser select id, 'F-1', 'Client fictif', '2026
 insert into public.devis_en_attente select id, 'D-1', 'Client fictif', '2026-12-01', 400 from public.entreprises;
 insert into public.partages select id, 'couts' from public.entreprises;
 insert into public.couts_salaries select entreprise_id, id, '2026-12-01', 1380, 370, 315 from public.salaries;
+insert into public.contrats (entreprise_id, salarie_id, type, debut) select entreprise_id, id, 'CDI', '2026-01-01' from public.salaries;
 -- lignes de chiffres visibles par la personne connectée : (à A, à B)
 create function t.chiffres() returns text language sql as $$
   select count(*) filter (where e like 'a%') || ' et ' || count(*) filter (where e like 'b%') from (
@@ -64,7 +65,7 @@ create function t.chiffres() returns text language sql as $$
 set role anon;
 select t.refuse('visiteur : lire ' || x, 'select * from public.' || x)
   from unnest(array['entreprises', 'fiches', 'membres', 'gestionnaires', 'partages', 'salaries', 'heures', 'documents', 'propositions',
-                    'chiffres_mois', 'ventes_par_client', 'factures_a_encaisser', 'devis_en_attente', 'couts_salaries', 'envois']) x;
+                    'chiffres_mois', 'ventes_par_client', 'factures_a_encaisser', 'devis_en_attente', 'couts_salaries', 'envois', 'contrats']) x;
 select t.egal('visiteur : aucun fichier', (select count(*) from storage.objects), 0::bigint);
 select t.refuse('visiteur : décider', $$ select public.decider(gen_random_uuid(), true) $$);
 
@@ -87,6 +88,7 @@ select t.connecte('1');
 select t.egal('client A : une seule entreprise', (select string_agg(nom, ',') from public.entreprises), 'FERME DES AUBRAIS');
 select t.egal('client A : ses salariés', (select string_agg(nom, ',') from public.salaries), 'Jade Molinet');
 select t.egal('client A : ses heures', (select count(*) from public.heures), 1::bigint);
+select t.egal('client A : les contrats de A seulement', (select string_agg(left(entreprise_id::text, 1), ',') from public.contrats), 'a');
 select t.egal('client A : sa fiche', (select count(*) from public.fiches), 1::bigint);
 select t.egal('client A : ses partages', (select count(*) from public.partages), 4::bigint);
 select t.egal('client A : documents partagés seulement', (select string_agg(categorie, ',' order by categorie) from public.documents), 'bulletin,facture');
@@ -105,6 +107,7 @@ select t.touche('client A : modifier ses chiffres', $$ update public.chiffres_mo
 select t.touche('client A : effacer une facture à encaisser', $$ delete from public.factures_a_encaisser $$);
 select t.touche('client A : effacer des documents', $$ delete from public.documents $$);
 select t.touche('client A : effacer des fichiers', $$ delete from storage.objects $$);
+select t.touche('client A : prolonger un contrat lui-même', $$ update public.contrats set fin = '2030-01-01' $$);
 select t.touche('client A : renommer un salarié', $$ update public.salaries set nom = 'x' $$);
 select t.touche('client A : rouvrir un accès', $$ update public.entreprises set ouvert = true $$);
 select t.refuse('client A : ajouter un salarié', $$ insert into public.salaries (entreprise_id, nom) values ('aaaaaaaa-0000-0000-0000-000000000000', 'x') $$);
@@ -167,6 +170,7 @@ select t.egal('validation : téléphone de A', (select telephone from public.fic
 select t.egal('validation : téléphone de B inchangé', (select telephone from public.fiches where entreprise_id::text like 'b%'), '01 99 00 00 00');
 select t.egal('validation : heures de A', (select jours * heures_jour from public.heures where entreprise_id::text like 'a%'), 135::numeric);
 select t.egal('refus : salarié non ajouté', (select count(*) from public.salaries), 2::bigint);
+select t.refuse('document de A rangé chez un salarié de B', $$ insert into public.documents (entreprise_id, categorie, nom, chemin, salarie_id) values ('aaaaaaaa-0000-0000-0000-000000000000', 'contrat', 'x', 'aaaaaaaa-0000-0000-0000-000000000000/x', 'bbbbbbbb-0000-0000-0000-000000000001') $$);
 select t.refuse('gestionnaire : en nommer un autre', $$ insert into public.gestionnaires values ('00000000-0000-0000-0000-000000000001') $$);
 
 -- 9. partage retiré, puis accès suspendu : effet immédiat
@@ -184,5 +188,5 @@ select t.connecte('3');
 update public.entreprises set ouvert = false where id::text like 'a%';
 select t.connecte('1');
 select t.egal('accès suspendu : plus rien', (select count(*) from public.entreprises) + (select count(*) from public.salaries)
-  + (select count(*) from public.documents) + (select count(*) from public.envois) + (select count(*) from public.propositions) + (select count(*) from storage.objects), 0::bigint);
+  + (select count(*) from public.contrats) + (select count(*) from public.documents) + (select count(*) from public.envois) + (select count(*) from public.propositions) + (select count(*) from storage.objects), 0::bigint);
 select t.refuse('accès suspendu : proposer', $$ insert into public.propositions (genre, valeur) values ('salarie', 'x') $$);
