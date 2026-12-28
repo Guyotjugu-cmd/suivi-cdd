@@ -181,6 +181,17 @@ st.markdown(
     [class*="st-key-choix_vue_"] button { min-height: 46px; }
     [class*="st-key-choix_vue_"] button p { font-weight: 700; }
 
+    /* Streamlit Cloud pose son logo et un rond en bas à droite (environ 47 px de haut), par-dessus l'application :
+       quand l'écran est étroit, la barre du bas passe au-dessus pour que tous ses boutons restent libres */
+    @media (max-width: 1000px) {
+        .st-key-nav { bottom: 56px !important; }
+        .st-key-nav::after { content: ""; position: absolute; top: calc(100% + 1px); left: 50%; width: 100vw; height: 56px;
+            transform: translateX(-50%); pointer-events: none;
+            background: linear-gradient(180deg, rgba(245, 247, 251, 0) 0%, #F5F7FB 45%); }
+        #rotta-haut { bottom: 146px !important; }
+        [data-testid="stMainBlockContainer"] { padding-bottom: 13rem !important; }
+    }
+
     /* ---------------------------------------------------------------- téléphone */
     @media (max-width: 640px) {
         /* Cartes de document : la carte en entier, puis ses boutons côte à côte sur une ligne */
@@ -190,9 +201,9 @@ st.markdown(
             flex: 1 1 0 !important; min-width: 0 !important; width: auto !important; }
         [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-voir_"]) > [data-testid="stColumn"]:first-child {
             flex: 1 1 100% !important; }
-        [data-testid="stMainBlockContainer"] { padding: 0.6rem 0.85rem 7.5rem !important; }
+        [data-testid="stMainBlockContainer"] { padding: 0.6rem 0.85rem 13rem !important; }
         /* barre du bas : icônes et libellés lisibles */
-        .st-key-nav { width: calc(100vw - 16px); bottom: calc(8px + env(safe-area-inset-bottom)); border-radius: 22px;
+        .st-key-nav { width: calc(100vw - 16px); border-radius: 22px;
             padding: 5px 5px; }
         .st-key-nav [data-testid="stHorizontalBlock"] { gap: 2px !important; }
         .st-key-nav button { height: 56px; border-radius: 16px !important; }
