@@ -92,7 +92,7 @@ create table public.documents (
   check (starts_with(chemin, entreprise_id::text || '/'))
 );
 
--- Chiffres de l'entreprise, calculés par ROTTA (ventes Isanet, achats, salaires) puis envoyés ici.
+-- Chiffre d'affaires, calculé par ROTTA (ventes Isanet, achats) puis envoyés ici.
 -- Des totaux seulement, sauf les factures à encaisser. Vide = inconnu, à ne pas afficher comme zéro.
 create table public.chiffres_mois (
   entreprise_id uuid not null references public.entreprises on delete cascade,
@@ -100,11 +100,11 @@ create table public.chiffres_mois (
   ventes_ht numeric(12, 2),
   ventes_ttc numeric(12, 2),
   achats_ht numeric(12, 2),
-  cout_salaries numeric(12, 2),  -- net versé + parts salariale et patronale des cotisations
   primary key (entreprise_id, mois)
 );
 
--- Ce que coûte chaque salarié (tableau MSA : Net versé, PO, PP). Partagé à part des autres chiffres.
+-- Coût salariat (tableau MSA : Net versé, PO, PP). Partagé à part du chiffre d'affaires : aucun total des salaires
+-- n'est donc rangé dans « chiffres_mois ».
 create table public.couts_salaries (
   entreprise_id uuid not null,
   salarie_id uuid not null,

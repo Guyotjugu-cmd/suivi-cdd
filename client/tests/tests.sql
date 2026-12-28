@@ -46,7 +46,7 @@ insert into public.documents (entreprise_id, categorie, nom, chemin)
 insert into storage.objects (bucket_id, name) select 'documents', chemin from public.documents;
 
 insert into public.partages select id, 'chiffres' from public.entreprises;
-insert into public.chiffres_mois select id, '2026-12-01', 1000, 1200, 200, 500 from public.entreprises;
+insert into public.chiffres_mois select id, '2026-12-01', 1000, 1200, 200 from public.entreprises;
 insert into public.ventes_par_client select id, 2026, 'Client fictif', 1000 from public.entreprises;
 insert into public.factures_a_encaisser select id, 'F-1', 'Client fictif', '2026-11-01', '2026-12-01', 300 from public.entreprises;
 insert into public.devis_en_attente select id, 'D-1', 'Client fictif', '2026-12-01', 400 from public.entreprises;
