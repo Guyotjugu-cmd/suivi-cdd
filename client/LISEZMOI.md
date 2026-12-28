@@ -10,10 +10,11 @@ Règles tenues par la base elle-même :
 
 - un compte client = une entreprise ; il ne lit que ses lignes et ses fichiers ;
 - rien n'est lisible sans la deuxième étape de connexion (code à 6 chiffres d'une app, niveau `aal2` de Supabase) ;
-- un type de document (bulletins, contrats, factures) reste caché tant qu'il n'est pas partagé ;
+- les chiffres (ventes, achats, salaires, factures à encaisser, devis) et chaque type de document restent cachés tant
+  que le gestionnaire ne les partage pas ;
 - le client n'écrit que des propositions (coordonnées, heures, nouveau salarié), validées par le gestionnaire ;
 - un accès suspendu ne voit plus rien. Un lien de téléchargement déjà créé reste valable jusqu'à son expiration :
   l'application devra créer des liens très courts.
 
-Reste à faire : les écrans reliés à cette base, l'envoi des documents depuis ROTTA, un essai sur un vrai projet
+Reste à faire : les écrans reliés à cette base, l'envoi des documents et des chiffres depuis ROTTA, un essai sur un vrai projet
 Supabase, puis un contrôle de sécurité par un professionnel avant le premier client.

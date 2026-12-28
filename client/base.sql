@@ -15,7 +15,8 @@ create schema prive;  -- non exposé par l'API : à ne pas ajouter dans « Expos
 create table public.entreprises (
   id uuid primary key default gen_random_uuid(),
   nom text not null unique check (length(nom) between 1 and 120),
-  ouvert boolean not null default false  -- accès client fermé tant que le gestionnaire ne l'ouvre pas
+  ouvert boolean not null default false,  -- accès client fermé tant que le gestionnaire ne l'ouvre pas
+  chiffres_au date  -- date des derniers chiffres envoyés par ROTTA
 );
 
 create table public.fiches (
@@ -42,7 +43,7 @@ create table public.gestionnaires (
 -- Catégories que le client voit : rien n'est visible sans une ligne ici.
 create table public.partages (
   entreprise_id uuid not null references public.entreprises on delete cascade,
-  categorie text not null check (categorie in ('bulletin', 'contrat', 'facture')),
+  categorie text not null check (categorie in ('chiffres', 'bulletin', 'contrat', 'facture')),
   primary key (entreprise_id, categorie)
 );
 
@@ -73,6 +74,45 @@ create table public.documents (
   ajoute_le timestamptz not null default now(),
   chemin text not null unique,  -- « <id entreprise>/<fichier> » dans l'espace de fichiers « documents »
   check (starts_with(chemin, entreprise_id::text || '/'))
+);
+
+-- Chiffres de l'entreprise, calculés par ROTTA (ventes Isanet, achats, salaires) puis envoyés ici.
+-- Des totaux seulement, sauf les factures à encaisser. Vide = inconnu, à ne pas afficher comme zéro.
+create table public.chiffres_mois (
+  entreprise_id uuid not null references public.entreprises on delete cascade,
+  mois date not null check (extract(day from mois) = 1),
+  ventes_ht numeric(12, 2),
+  ventes_ttc numeric(12, 2),
+  achats_ht numeric(12, 2),
+  salaires numeric(12, 2),
+  primary key (entreprise_id, mois)
+);
+
+create table public.ventes_par_client (
+  entreprise_id uuid not null references public.entreprises on delete cascade,
+  annee smallint not null,
+  client text not null,
+  ht numeric(12, 2) not null,
+  primary key (entreprise_id, annee, client)
+);
+
+create table public.factures_a_encaisser (
+  entreprise_id uuid not null references public.entreprises on delete cascade,
+  facture text not null,
+  client text not null,
+  emise_le date,
+  echeance date,
+  reste_ttc numeric(12, 2) not null,
+  primary key (entreprise_id, facture)
+);
+
+create table public.devis_en_attente (
+  entreprise_id uuid not null references public.entreprises on delete cascade,
+  devis text not null,
+  client text not null,
+  emis_le date,
+  ht numeric(12, 2) not null,
+  primary key (entreprise_id, devis)
 );
 
 -- ------------------------------------------------------------------ qui est connecté ?
@@ -127,7 +167,8 @@ revoke all on all functions in schema prive from public, anon;
 grant execute on all functions in schema prive to authenticated;
 
 grant select, insert, update, delete on public.entreprises, public.fiches, public.membres, public.partages,
-  public.salaries, public.heures, public.documents to authenticated;  -- limité par les règles ci-dessous
+  public.salaries, public.heures, public.documents, public.chiffres_mois, public.ventes_par_client,
+  public.factures_a_encaisser, public.devis_en_attente to authenticated;  -- limité par les règles ci-dessous
 grant select, delete on public.propositions to authenticated;
 grant insert (genre, champ, valeur, salarie_id, mois, jours, heures_jour) on public.propositions to authenticated;
 grant update (etat, decide_le) on public.propositions to authenticated;
@@ -136,12 +177,14 @@ do $$
 declare t text;
 begin
   foreach t in array array['entreprises', 'fiches', 'membres', 'gestionnaires', 'partages', 'salaries', 'heures',
-                           'documents', 'propositions'] loop
+                           'documents', 'propositions', 'chiffres_mois', 'ventes_par_client', 'factures_a_encaisser',
+                           'devis_en_attente'] loop
     execute format('alter table public.%I enable row level security', t);
   end loop;
   -- le gestionnaire peut tout, sauf nommer d'autres gestionnaires
   foreach t in array array['entreprises', 'fiches', 'membres', 'partages', 'salaries', 'heures', 'documents',
-                           'propositions'] loop
+                           'propositions', 'chiffres_mois', 'ventes_par_client', 'factures_a_encaisser',
+                           'devis_en_attente'] loop
     execute format('create policy gestionnaire on public.%I to authenticated
                     using ((select prive.est_gestionnaire())) with check ((select prive.est_gestionnaire()))', t);
   end loop;
@@ -149,6 +192,13 @@ begin
   foreach t in array array['fiches', 'partages', 'salaries', 'heures', 'propositions'] loop
     execute format('create policy client_lit on public.%I for select to authenticated
                     using (entreprise_id = (select prive.mon_entreprise()))', t);
+  end loop;
+  -- les chiffres, seulement si le gestionnaire les partage
+  foreach t in array array['chiffres_mois', 'ventes_par_client', 'factures_a_encaisser', 'devis_en_attente'] loop
+    execute format('create policy client_lit on public.%I for select to authenticated
+                    using (entreprise_id = (select prive.mon_entreprise())
+                           and exists (select 1 from public.partages p
+                                       where p.entreprise_id = %I.entreprise_id and p.categorie = ''chiffres''))', t, t);
   end loop;
 end $$;
 
