@@ -8,6 +8,10 @@ Séparé de ROTTA : il n'a ni ses clés Google, ni accès au Google Sheet ou au 
 - `site/` : l'application, en fichiers simples, sans étape de construction. `config.js` ne contient que l'adresse et la clé
   **publique** de la base. `supabase.js` est la bibliothèque officielle 2.121.0 (licence MIT, à côté) ; les polices sont
   servies par le site lui-même (Ubuntu, Material Symbols), rien n'est chargé depuis Google.
+- `app.py` : montre `site/` sur Streamlit Community Cloud, comme ROTTA. Il ne sert que ces fichiers : mots de passe et données vont
+  directement du navigateur à la base. **Pour l'essai seulement** : les conditions de Streamlit Community Cloud réservent ce service
+  gratuit à un usage personnel et non commercial et excluent les données financières ou sensibles. Pour un vrai client, le même
+  dossier `site/` se pose tel quel chez un hébergeur payant (y interdire l'affichage dans un cadre : `frame-ancestors 'none'`).
 - `tests/tester.sh` : installe la base dans un PostgreSQL jetable et tente tout ce qui doit être impossible.
 
 Règles tenues par la base elle-même :

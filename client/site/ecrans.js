@@ -67,7 +67,7 @@ export const connexion = v => {
   if (v.etape === 'panne') return cadre(`<h2>Pas de connexion</h2><p style="margin-top:8px">La base ne répond pas. Vérifiez votre réseau.</p><button class="bt or" data-a="reprendre">Réessayer</button><button class="bt lien" style="margin-top:6px" data-a="sortir">Se déconnecter</button>`);
   if (v.etape === 'code') return cadre(`<p>Ouvrez votre app de codes (Mots de passe sur iPhone) et recopiez le code de ROTTA.</p><form data-f="code">${code}`);
   if (v.etape === 'inscrire') return cadre(`<h2>Protéger votre accès</h2><p style="margin-top:8px">À faire une seule fois. Un code à 6 chiffres sera demandé en plus du mot de passe.</p>
-  <div class="etape"><b>1. Ajoutez ROTTA dans l'app Mots de passe</b><a class="bt" href="${h(v.uri)}">${ic('key')}Ouvrir l'app</a>
+  <div class="etape"><b>1. Ajoutez ROTTA dans l'app Mots de passe</b><a class="bt" href="${h(v.uri)}" target="_blank" rel="noopener">${ic('key')}Ouvrir l'app</a>
   <details style="margin-top:8px"><summary>Le bouton ne marche pas ?</summary><p>Dans l'app Mots de passe, touchez Codes, puis +, et collez cette clé :</p><p class="cle-secrete" style="margin-top:8px">${h(v.secret)}</p><button type="button" class="bt" data-a="copier">${ic('content_copy')}Copier la clé</button><p style="margin-top:14px">Ou scannez ce code avec un autre appareil :</p><img class="qr" src="${h(v.qr)}" alt="Code à scanner"></details></div>
   <form class="etape" data-f="inscrire"><b>2. Recopiez le code affiché</b>${code}`);
   return cadre(`<p>Votre espace client</p><form data-f="login"><label class="f">Adresse e-mail<input id="mail" name="mail" type="email" autocomplete="username" autocapitalize="none" value="${h(v.mail || '')}" required></label>

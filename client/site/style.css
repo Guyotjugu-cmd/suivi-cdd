@@ -129,3 +129,4 @@ a.bt{text-decoration:none}
 .cx input#code{text-align:center;font-size:26px;letter-spacing:.3em;font-weight:700}
 .jt{display:flex;flex-wrap:wrap;gap:8px}
 .info{background:#E7EDF6;color:var(--nuit);border-radius:10px;padding:12px 16px}
+@media(max-width:999px){.cadre nav{padding-bottom:52px}.cadre main{padding-bottom:170px}.cadre #dit{bottom:138px}}
