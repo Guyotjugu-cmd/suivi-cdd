@@ -54,6 +54,7 @@ import isanet as isa
 import lecture as lec
 import scan
 import sheets
+import telechargements
 
 st.set_page_config(page_title="ROTTA · Suivi CDD", page_icon=logos.EMBLEME, layout="wide",
                    initial_sidebar_state="collapsed")
@@ -262,9 +263,10 @@ st.markdown(
     unsafe_allow_html=True,
 )
 # Animations (voir animations.py) : coupées si l'iPad demande « Réduire les animations ».
-st.markdown(animations.CSS, unsafe_allow_html=True)
+st.markdown(animations.CSS + telechargements.CSS, unsafe_allow_html=True)
 with st.container(key="rotta_anim"):
     st.html(animations.JS, unsafe_allow_javascript=True)
+    st.html(telechargements.JS, unsafe_allow_javascript=True)
 
 # --------------------------------------------------------------------------- mot de passe
 @st.cache_resource
