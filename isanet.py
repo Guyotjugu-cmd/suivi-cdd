@@ -610,32 +610,32 @@ def points(ventes: list[dict], jour: date | None = None, banque: list[dict] = ()
         return f"{x:,.2f} €".replace(",", " ").replace(".", ",")
 
     if k["nb_retard"]:
-        out.append(("warning", "RETARDS DE PAIEMENT", f"{k['nb_retard']} facture(s) échue(s), pour {eur(k['retard'])}."))
+        out.append(("warning", "Retards de paiement", f"{k['nb_retard']} facture(s) échue(s), pour {eur(k['retard'])}."))
     trop = reglements_a_verifier(ventes, banque)
     if trop:
-        out.append(("warning", "FACTURES TROP RÉGLÉES", f"{len(trop)} facture(s) réglée(s) au-delà de leur montant, pour "
+        out.append(("warning", "Factures trop réglées", f"{len(trop)} facture(s) réglée(s) au-delà de leur montant, pour "
                     f"{eur(sum(x['En trop'] for x in trop))}. Le détail est dans « Règlements »."))
     avant = [x for x in regles_avant(ventes, banque) if x["Avance"] > 30]
     if avant:
-        out.append(("warning", "RÉGLÉES BIEN AVANT LA FACTURE",
+        out.append(("warning", "Réglées bien avant la facture",
                     f"{len(avant)} règlement(s) reçu(s) plus de 30 jours avant la facture. Si c'est un acompte, demandez au "
                     "cabinet s'il fallait une facture d'acompte et à quel mois déclarer la TVA."))
     if k["nb_crediteur"]:
-        out.append(("warning", "TROP ENCAISSÉ OU AVOIRS",
+        out.append(("warning", "Trop encaissé ou avoirs",
                     f"{k['nb_crediteur']} facture(s) ou avoir(s) avec un reste négatif, pour {eur(k['crediteur'])}. "
                     "À vérifier : avoir pas encore utilisé, acompte ou règlement saisi deux fois."))
     clients = par_client(ventes)
     if clients and clients[0]["Part"] >= 25:
-        out.append(("warning", "DÉPENDANCE À UN CLIENT",
+        out.append(("warning", "Dépendance à un client",
                     f"{clients[0]['Client']} représente {clients[0]['Part']:.0f} % du chiffre d'affaires."))
     if n := sum(1 for v in vs if ecart(v)):
-        out.append(("warning", "MONTANTS", f"{n} facture(s) où HT + TVA ne donne pas le TTC."))
+        out.append(("warning", "Montants", f"{n} facture(s) où HT + TVA ne donne pas le TTC."))
     sans_tva = [v for v in vs if (v["HT"] or 0) > 0 and not v["TVA"]]
     if sans_tva:
-        out.append(("info", "FACTURES SANS TVA", f"{len(sans_tva)} facture(s), pour {eur(somme(sans_tva, 'HT'))} HT. Normal "
+        out.append(("info", "Factures sans TVA", f"{len(sans_tva)} facture(s), pour {eur(somme(sans_tva, 'HT'))} HT. Normal "
                     "dans certains cas (autoliquidation, par exemple) : à faire confirmer par le cabinet."))
     if n := sum(1 for v in vs if restant(v) > 0.01 and not v["Échéance"]):
-        out.append(("info", "SANS ÉCHÉANCE", f"{n} facture(s) à encaisser sans date d'échéance : leur retard ne peut "
+        out.append(("info", "Sans échéance", f"{n} facture(s) à encaisser sans date d'échéance : leur retard ne peut "
                     "pas être suivi."))
     return out
 

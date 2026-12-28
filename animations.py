@@ -8,11 +8,10 @@ Reprend les effets « pro » des sites web modernes, sans toucher aux données :
 5. Défilement fluide
 6. Listes déroulantes qui s'ouvrent en glissant
 7. Onglet actif de la barre du bas qui « rebondit »
-8. Halo lumineux qui suit le doigt ou le curseur sur les bandeaux sombres (spotlight)
-9. Légère inclinaison 3D des tuiles sous le curseur (tilt, seulement à la souris / au trackpad)
-10. Entrée en fondu des pages
-11. Chiffres des cartes qui défilent jusqu'à leur valeur
-12. Boutons aimantés : attirés par le curseur (souris ou trackpad), ils reviennent en place quand on s'éloigne
+8. Légère inclinaison 3D des cartes de chiffres sous le curseur (tilt, seulement à la souris / au trackpad)
+9. Entrée en fondu des pages
+10. Chiffres des cartes qui défilent jusqu'à leur valeur
+11. Boutons aimantés : attirés par le curseur (souris ou trackpad), ils reviennent en place quand on s'éloigne
 
 Tout est coupé si l'appareil demande « Réduire les animations » (Réglages › Accessibilité).
 """
@@ -24,9 +23,9 @@ CSS = """
   /* 5. Défilement fluide */
   [data-testid="stMain"] { scroll-behavior: smooth; }
 
-  /* 10. Entrée en fondu des pages */
+  /* 9. Entrée en fondu des pages */
   @keyframes rotta-entree { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
-  .entete, .bandeau { animation: rotta-entree .45s cubic-bezier(.2,.7,.2,1) both; }
+  .entete { animation: rotta-entree .45s cubic-bezier(.2,.7,.2,1) both; }
   .st-key-contexte { animation: rotta-entree .45s .06s cubic-bezier(.2,.7,.2,1) both; }
 
   /* 2. Apparition des cartes : en cascade à l'ouverture d'une page, puis au fil du défilement
@@ -48,21 +47,20 @@ CSS = """
   [data-testid^="stBaseButton-pills"]:active, [data-testid^="stBaseButton-segmented_control"]:active {
     transform: scale(.93); filter: brightness(.95);
   }
-  .carte-info, [data-testid="stMetric"], .affiche, [class*="st-key-tuile_"], [class*="st-key-choix_"] {
+  .carte-info, [data-testid="stMetric"], .affiche, [class*="st-key-choix_"] {
     transition: transform .25s cubic-bezier(.2,.7,.2,1), box-shadow .25s ease;
   }
-  .carte-info:active, [data-testid="stMetric"]:active, [class*="st-key-tuile_"]:active, [class*="st-key-choix_"]:active { transform: scale(.97); }
+  .carte-info:active, [data-testid="stMetric"]:active, [class*="st-key-choix_"]:active { transform: scale(.97); }
   @media (hover: hover) {
     .stButton button:hover, .stDownloadButton button:hover, .stLinkButton a:hover { transform: translateY(-2px);
       box-shadow: 0 8px 18px rgba(23, 42, 73, .14); }
-    .st-key-nav button:hover { transform: translateY(-2px); box-shadow: none; }
+    .st-key-nav button:hover { transform: none; box-shadow: none; }
     .carte-info:hover, [data-testid="stMetric"]:hover, .affiche:hover {
       transform: translateY(-3px); box-shadow: 0 12px 26px rgba(23, 42, 73, .12); }
   }
 
   /* 7. Onglet actif de la barre du bas : petit rebond quand on change de page */
   @keyframes rotta-rebond { 0% { transform: scale(.86); } 55% { transform: scale(1.06); } 100% { transform: scale(1); } }
-  .st-key-nav button[kind="primary"] { animation: rotta-rebond .42s cubic-bezier(.3,.7,.4,1.3); }
   .st-key-nav button[kind="primary"] [data-testid="stIconMaterial"] { animation: rotta-rebond .5s .05s both; }
 
   /* 6. Listes déroulantes et menus : ouverture en glissant */
@@ -80,17 +78,13 @@ CSS = """
 .st-key-contexte.colle { background: rgba(255, 255, 255, .82) !important; backdrop-filter: blur(14px) saturate(1.4);
   -webkit-backdrop-filter: blur(14px) saturate(1.4); box-shadow: 0 10px 28px rgba(23, 42, 73, .14) !important; }
 
-/* 8. Halo lumineux sur les bandeaux sombres (suit le doigt ou le curseur) */
-.bandeau::before { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: var(--halo, 0);
-  background: radial-gradient(260px circle at var(--hx, 50%) var(--hy, 50%), rgba(217, 164, 58, .28), transparent 65%);
-  transition: opacity .35s ease; }
-
 /* 4. Bouton « remonter en haut » */
-#rotta-haut { position: fixed; right: 22px; bottom: 104px; z-index: 999991; width: 50px; height: 50px;
-  border-radius: 50%; border: none; background: var(--nuit, #172A49); color: var(--or, #D9A43A);
+#rotta-haut { position: fixed; right: 22px; bottom: 84px; z-index: 999991; width: 50px; height: 50px;
+  border-radius: 50%; border: none; background: var(--nuit, #172A49); color: #F0C772;
   font-size: 1.5rem; line-height: 50px; text-align: center; cursor: pointer;
   box-shadow: 0 10px 24px rgba(23, 42, 73, .28); opacity: 0; transform: translateY(16px) scale(.8);
   pointer-events: none; transition: opacity .25s ease, transform .3s cubic-bezier(.3,.7,.4,1.4); }
+@media (max-width: 1000px) { #rotta-haut { right: 14px; bottom: 130px; } }
 #rotta-haut.visible { opacity: 1; transform: none; pointer-events: auto; }
 #rotta-haut:active { transform: scale(.9); }
 #rotta-haut { transition: opacity .25s ease, transform .3s cubic-bezier(.3,.7,.4,1.4), translate .45s cubic-bezier(.2,.9,.3,1.25); }
@@ -109,8 +103,8 @@ JS = r"""
   // Safari sur iPad n'applique l'effet d'appui (:active) que si la page écoute le toucher
   document.addEventListener('touchstart', () => {}, { passive: true });
 
-  // 2. Apparition des cartes en cascade, puis au défilement + 11. chiffres qui défilent jusqu'à leur valeur
-  const CARTES = '.carte-info, [data-testid="stMetric"], .affiche, [class*="st-key-tuile_"], ' +
+  // 2. Apparition des cartes en cascade, puis au défilement + 10. chiffres qui défilent jusqu'à leur valeur
+  const CARTES = '.carte-info, [data-testid="stMetric"], .affiche, [class*="st-key-carte_"], ' +
     '[class*="st-key-choix_"], [class*="st-key-sal_"], [data-testid="stExpander"], [data-testid="stDataFrame"], ' +
     '[data-testid="stPlotlyChart"], [data-testid="stVegaLiteChart"], [data-testid="stArrowVegaLiteChart"]';
   const vues = new WeakSet();
@@ -188,28 +182,8 @@ JS = r"""
   }
   document.addEventListener('scroll', surDefilement, { capture: true, passive: true });
 
-  // 8. Halo qui suit le doigt / le curseur sur les bandeaux sombres
-  function halo(e) {
-    const b = e.target.closest && e.target.closest('.bandeau');
-    if (!b) return;
-    const r = b.getBoundingClientRect();
-    b.style.setProperty('--hx', (e.clientX - r.left) + 'px');
-    b.style.setProperty('--hy', (e.clientY - r.top) + 'px');
-    b.style.setProperty('--halo', '1');
-    clearTimeout(b.__haloFin);
-    if (e.pointerType !== 'mouse') b.__haloFin = setTimeout(() => b.style.setProperty('--halo', '0'), 900);
-  }
-  if (!calme) {
-    document.addEventListener('pointermove', halo, { passive: true });
-    document.addEventListener('pointerdown', halo, { passive: true });
-    document.addEventListener('pointerout', e => {
-      const b = e.target.closest && e.target.closest('.bandeau');
-      if (b && !b.contains(e.relatedTarget)) b.style.setProperty('--halo', '0');
-    }, { passive: true });
-  }
-
-  // 9. Inclinaison 3D des tuiles, seulement avec une souris ou un trackpad (pas au doigt)
-  const TUILES = '[class*="st-key-tuile_"], [class*="st-key-choix_"], .affiche';
+  // 8. Inclinaison 3D des cartes, seulement avec une souris ou un trackpad (pas au doigt)
+  const TUILES = '.affiche';
   if (!calme && window.matchMedia('(any-hover: hover)').matches) {
     document.addEventListener('pointermove', e => {
       if (e.pointerType !== 'mouse') return;
@@ -223,7 +197,7 @@ JS = r"""
     }, { passive: true });
   }
 
-  // 12. Boutons aimantés : à l'approche du curseur, le bouton glisse vers lui, puis revient en place
+  // 11. Boutons aimantés : à l'approche du curseur, le bouton glisse vers lui, puis revient en place
   //     (propriété « translate », indépendante des autres effets ; souris / trackpad seulement)
   const AIMANTS = '.stButton button, .stDownloadButton button, .stLinkButton a, #rotta-haut, ' +
     '[data-testid^="stBaseButton-pills"], [data-testid^="stBaseButton-segmented_control"]';
@@ -236,7 +210,7 @@ JS = r"""
       if (!pos) { attires.forEach(relacher); return; }
       const proches = new Set();
       document.querySelectorAll(AIMANTS).forEach(b => {
-        if (b.disabled) return;
+        if (b.disabled || b.closest('[class*="st-key-rang_"]')) return;
         const r = b.getBoundingClientRect();
         if (!r.width || r.bottom < 0 || r.top > innerHeight) return;
         const marge = 46;                                  // zone d'attraction autour du bouton
