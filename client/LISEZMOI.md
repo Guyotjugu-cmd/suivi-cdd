@@ -1,9 +1,13 @@
 # ROTTA Client (en préparation)
 
 Espace où un client voit uniquement son entreprise et propose des changements que le gestionnaire valide.
-Séparé de ROTTA : il n'a ni ses clés Google, ni accès au Google Sheet ou au Drive. **Rien n'est en ligne.**
+Séparé de ROTTA : il n'a ni ses clés Google, ni accès au Google Sheet ou au Drive. **Essai seulement : données inventées, aucun vrai client.**
 
 - `base.sql` : les tables et les règles d'accès, pour un projet Supabase neuf qui ne sert qu'à cela.
+- `essai.sql` : deux entreprises inventées, pour l'essai.
+- `site/` : l'application, en fichiers simples, sans étape de construction. `config.js` ne contient que l'adresse et la clé
+  **publique** de la base. `supabase.js` est la bibliothèque officielle 2.121.0 (licence MIT, à côté) ; les polices sont
+  servies par le site lui-même (Ubuntu, Material Symbols), rien n'est chargé depuis Google.
 - `tests/tester.sh` : installe la base dans un PostgreSQL jetable et tente tout ce qui doit être impossible.
 
 Règles tenues par la base elle-même :
@@ -19,5 +23,13 @@ Règles tenues par la base elle-même :
 - un accès suspendu ne voit plus rien. Un lien de téléchargement déjà créé reste valable jusqu'à son expiration :
   l'application devra créer des liens très courts.
 
-Reste à faire : les écrans reliés à cette base, l'envoi des documents et des chiffres depuis ROTTA, un essai sur un vrai projet
-Supabase, puis un contrôle de sécurité par un professionnel avant le premier client.
+Dans l'application : la session s'arrête en fermant l'onglet ou après 30 minutes sans geste ; un lien de fichier vaut une minute.
+
+Ouvrir un compte pendant l'essai, dans Supabase : créer l'utilisateur (« Authentication », « Users », « Add user »), puis en SQL
+`insert into gestionnaires select id from auth.users where email = '…'` ou, pour un client,
+`insert into membres select u.id, e.id from auth.users u, entreprises e where u.email = '…' and e.nom = '…'`.
+Fermer aussi les inscriptions libres (« Allow new users to sign up ») : un inconnu inscrit ne verrait rien, mais n'a rien à y faire.
+
+Reste à faire avant un vrai client : l'envoi des documents et des chiffres depuis ROTTA, la création des comptes et le changement
+de mot de passe depuis l'application, un hébergement payant avec sauvegardes, un contrat de sous-traitance RGPD (article 28) avec
+chaque client et un contrôle de sécurité par un professionnel.

@@ -204,6 +204,8 @@ create table public.envois (
   fin date,
   poste text check (length(trim(poste)) between 1 and 120),
   lieu text check (length(trim(lieu)) between 1 and 200),
+  fichiers text[] not null default '{}'  -- noms des fichiers joints, dans l'ordre
+    check (cardinality(fichiers) <= 10 and length(array_to_string(fichiers, '/', '')) <= 1500),
   check (case when genre = 'contrat'
     then num_nulls(salarie, type_contrat, debut, poste, lieu) = 0
       and case when type_contrat = 'CDI' then fin is null else fin is not null and fin >= debut end
@@ -224,7 +226,7 @@ grant select, delete on public.propositions to authenticated;
 grant insert (genre, champ, valeur, salarie_id, mois, jours, heures_jour) on public.propositions to authenticated;
 grant update (etat, decide_le) on public.propositions to authenticated;
 grant select on public.envois to authenticated;
-grant insert (genre, note, salarie, type_contrat, debut, fin, poste, lieu) on public.envois to authenticated;
+grant insert (genre, note, salarie, type_contrat, debut, fin, poste, lieu, fichiers) on public.envois to authenticated;
 grant update (etat) on public.envois to authenticated;
 
 do $$
@@ -278,6 +280,14 @@ create policy client_propose on public.propositions for insert to authenticated
 create policy client_annule on public.propositions for delete to authenticated
   using (entreprise_id = (select prive.mon_entreprise()) and etat = 'attente');
 
+-- Dit à l'application quels écrans montrer. Ne donne aucun droit : ce sont les règles ci-dessus qui protègent.
+create function public.qui_suis_je() returns text
+language sql stable security invoker set search_path = '' as
+$$ select case when prive.est_gestionnaire() then 'gestionnaire'
+               when prive.mon_entreprise() is not null then 'client' else 'ferme' end $$;
+revoke all on function public.qui_suis_je() from public, anon;
+grant execute on function public.qui_suis_je() to authenticated;
+
 -- ------------------------------------------------------------------ décision du gestionnaire
 -- S'exécute avec les droits de la personne connectée : un client qui l'appelle ne peut rien changer.
 create function public.decider(proposition uuid, accepter boolean) returns void
@@ -309,9 +319,9 @@ revoke all on function public.decider(uuid, boolean) from public, anon;
 grant execute on function public.decider(uuid, boolean) to authenticated;
 
 -- ------------------------------------------------------------------ fichiers (espaces privés « documents » et « envois »)
-insert into storage.buckets (id, name, public) values ('documents', 'documents', false);
-insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types) values ('envois', 'envois', false,
-  20971520, array['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif']);
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+  select b, b, false, 20971520, array['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif']
+  from unnest(array['documents', 'envois']) b;
 
 create policy rotta_gestionnaire on storage.objects to authenticated
   using (bucket_id in ('documents', 'envois') and (select prive.est_gestionnaire()))

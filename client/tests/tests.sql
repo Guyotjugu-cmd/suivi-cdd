@@ -67,6 +67,7 @@ select t.refuse('visiteur : lire ' || x, 'select * from public.' || x)
   from unnest(array['entreprises', 'fiches', 'membres', 'gestionnaires', 'partages', 'salaries', 'heures', 'documents', 'propositions',
                     'chiffres_mois', 'ventes_par_client', 'factures_a_encaisser', 'devis_en_attente', 'couts_salaries', 'envois', 'contrats']) x;
 select t.egal('visiteur : aucun fichier', (select count(*) from storage.objects), 0::bigint);
+select t.refuse('visiteur : demander son rôle', $$ select public.qui_suis_je() $$);
 select t.refuse('visiteur : décider', $$ select public.decider(gen_random_uuid(), true) $$);
 
 -- 2. mot de passe seul, sans le code
@@ -75,6 +76,7 @@ select t.connecte('1', 'aal1');
 select t.egal('sans le code : aucun document', (select count(*) from public.documents), 0::bigint);
 select t.egal('sans le code : aucun salarié', (select count(*) from public.salaries), 0::bigint);
 select t.egal('sans le code : aucun chiffre', t.chiffres(), '0 et 0');
+select t.egal('sans le code : aucun rôle', public.qui_suis_je(), 'ferme');
 select t.connecte('3', 'aal1');
 select t.egal('gestionnaire sans le code : rien', (select count(*) from public.entreprises), 0::bigint);
 
@@ -134,7 +136,9 @@ insert into public.envois (genre, salarie, type_contrat, debut, fin, poste, lieu
   values ('contrat', 'Nina Corval', 'CDD', '2027-01-04', '2027-03-03', 'Ouvrière agricole', 'Villeneuve');
 insert into public.envois (genre, salarie, type_contrat, debut, poste, lieu)
   values ('contrat', 'Léo Marin', 'CDI', '2027-01-04', 'Tractoriste', 'Villeneuve');
-insert into public.envois (genre) values ('facture');
+insert into public.envois (genre, fichiers) values ('facture', '{1-facture.pdf}');
+select t.refuse('client A : onze fichiers', $$ insert into public.envois (genre, fichiers) values ('facture', array_fill('x'::text, array[11])) $$);
+select t.egal('client A : son rôle', public.qui_suis_je(), 'client');
 insert into storage.objects (bucket_id, name)
   select 'envois', entreprise_id || '/' || id || '/facture.pdf' from public.envois where genre = 'facture';
 select t.egal('client A : trois envois chez A', (select count(*) from public.envois where entreprise_id::text like 'a%' and etat = 'envoye'), 3::bigint);
@@ -160,6 +164,7 @@ select t.touche('client B : annuler celles de A', $$ delete from public.proposit
 
 -- 8. gestionnaire : voit tout, valide, refuse
 select t.connecte('3');
+select t.egal('gestionnaire : son rôle', public.qui_suis_je(), 'gestionnaire');
 select t.egal('gestionnaire : deux entreprises', (select count(*) from public.entreprises), 2::bigint);
 select t.egal('gestionnaire : tous les chiffres', t.chiffres(), '5 et 5');
 select t.egal('gestionnaire : tous les fichiers', (select count(*) from storage.objects), 7::bigint);
@@ -189,4 +194,5 @@ update public.entreprises set ouvert = false where id::text like 'a%';
 select t.connecte('1');
 select t.egal('accès suspendu : plus rien', (select count(*) from public.entreprises) + (select count(*) from public.salaries)
   + (select count(*) from public.contrats) + (select count(*) from public.documents) + (select count(*) from public.envois) + (select count(*) from public.propositions) + (select count(*) from storage.objects), 0::bigint);
+select t.egal('accès suspendu : aucun rôle', public.qui_suis_je(), 'ferme');
 select t.refuse('accès suspendu : proposer', $$ insert into public.propositions (genre, valeur) values ('salarie', 'x') $$);
