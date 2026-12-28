@@ -64,132 +64,152 @@ LOGO_B64 = base64.b64encode(logos.LOGO_COULEUR).decode()
 st.markdown(
     """
     <style>
-    :root { --nuit: #172A49; --or: #D9A43A; --or-fonce: #B8832A; --bleu: #2F6FB8; --vert: #1E9E8C;
-        --gris: #6B7A93; --trait: #E3E9F2; }
-    h1, h2, h3, h4, h5 { letter-spacing: 0.01em; color: var(--nuit); }
+    /* Style de ROTTA (voir DESIGN.md) : fond très clair, cartes blanches arrondies, bleu nuit et or du logo.
+       L'or est réservé à l'action principale et à l'avancement. */
+    :root { --nuit: #172A49; --or: #D6A03E; --bleu: #2A5C99; --vert: #17705F; --alerte: #B3292E; --texte: #4A4A4D;
+        --gris: #65656B; --trait: #E6E5E9; --fond: #FAF9FB; }
+    h1, h2, h3, h4, h5 { color: var(--nuit); }
     [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"] { display: none; }
     [data-testid="stMainBlockContainer"] { max-width: 1100px; padding-top: 2.2rem; padding-bottom: 8.5rem; }
-    /* En-tête des pages (emblème + titre) */
-    .entete { display: flex; align-items: center; gap: 0.9rem; margin: 0 0 1.1rem 0; }
-    .entete img { width: 54px; height: 54px; }
-    .entete .sur { margin: 0; color: var(--or-fonce); font-size: 0.72rem; letter-spacing: 0.16em;
-        font-weight: 600; text-transform: uppercase; }
-    .entete .titre { margin: 0; font-family: 'Montserrat', sans-serif; font-weight: 800; font-size: 2.1rem;
-        color: var(--nuit); text-transform: uppercase; line-height: 1.05; letter-spacing: 0.01em; }
-    .entete .date { margin: 0 0 0 auto; color: var(--gris); font-weight: 600; letter-spacing: 0.12em;
-        font-size: 0.8rem; }
-    .section { font-family: 'Montserrat', sans-serif; font-weight: 800; text-transform: uppercase;
-        font-size: 1.15rem; color: var(--nuit); margin: 1.6rem 0 0.6rem 0; padding-top: 1.1rem;
-        border-top: 1px solid var(--trait); letter-spacing: 0.02em; }
-    /* Carte « ce mois-ci » */
-    .affiche { background: linear-gradient(135deg, #FFFFFF 0%, #F3F6FB 55%, #FBF3E2 100%);
-        border: 1px solid var(--trait); border-radius: 22px; padding: 1.2rem 1.4rem 1.1rem;
-        box-shadow: 0 10px 30px rgba(23, 42, 73, 0.08); margin-bottom: 0.9rem; }
-    .affiche .ligne-haut { display: flex; align-items: center; gap: 0.8rem; }
-    .affiche .tag { background: var(--nuit); color: var(--or); font-weight: 700; font-size: 0.75rem;
-        letter-spacing: 0.12em; padding: 0.3rem 0.8rem; border-radius: 8px; }
-    .affiche .quoi { font-weight: 700; letter-spacing: 0.12em; font-size: 0.85rem; color: var(--nuit); }
-    .affiche .quand { margin-left: auto; color: var(--gris); font-weight: 600; letter-spacing: 0.1em;
-        font-size: 0.8rem; text-transform: uppercase; }
+    /* Bandeau bleu nuit en haut de chaque page */
+    .entete { display: flex; align-items: center; justify-content: space-between; gap: 0.4rem 1rem; flex-wrap: wrap;
+        background: var(--nuit); border-radius: 8px; padding: 0.85rem 1.15rem; margin: 0 0 0.6rem 0; }
+    .entete p { margin: 0; color: #FFFFFF; }
+    .entete .titre { font-weight: 700; font-size: 1.4rem; line-height: 1.2; }
+    .entete .date { font-size: 1rem; }
+    .section { font-weight: 700; font-size: 1.2rem; line-height: 1.25; color: var(--nuit); margin: 1.2rem 0 0.4rem 0; }
+    /* Accueil */
+    .marque { display: flex; align-items: center; gap: 0.7rem; margin: 0; font-weight: 700; font-size: 1.2rem;
+        letter-spacing: 0.02em; color: var(--nuit); }
+    .marque img { width: 40px; height: auto; }
+    .st-key-tete [data-testid="stSelectbox"] { max-width: 260px; margin-left: auto; }
+    [class*="st-key-carte_"] { background: #FFFFFF; border: 1px solid #EFEEF1 !important; border-radius: 16px !important;
+        padding: 1.25rem !important; }
+    /* Streamlit remonte de 1rem ce qui suit un texte : pas dans les cartes ni dans les lignes touchables */
+    [class*="st-key-carte_"] [data-testid="stMarkdownContainer"], .st-key-tete [data-testid="stMarkdownContainer"] {
+        margin-bottom: 0 !important; }
+    .titre-carte { margin: 0; font-weight: 700; font-size: 1.15rem; line-height: 1.3; color: var(--nuit); }
+    .st-key-carte_action p { margin: 0; }
+    .sur { color: var(--gris); }
+    .st-key-carte_action .grand { font-weight: 700; color: var(--nuit); font-size: clamp(1.55rem, 4vw, 2.1rem); line-height: 1.15;
+        margin: 0.3rem 0 0.5rem; text-wrap: balance; }
+    .texte { color: var(--texte); font-size: 1.03rem; line-height: 1.45; max-width: 46ch; }
+    .st-key-carte_action .stButton button { min-height: 52px; padding: 0 1.4rem; border: 0; border-radius: 10px;
+        background: var(--or); color: var(--nuit); }
+    .st-key-carte_action .stButton button p { font-weight: 700; font-size: 1.06rem; }
+    .st-key-carte_action .stButton button:hover { background: #E4B453; color: var(--nuit); }
+    .st-key-carte_action .stButton button:active { background: #C08D28; }
+    .cadran { display: flex; align-items: center; gap: 1.25rem; }
+    .cadran img { width: 146px; flex: none; }
+    .cadran p { margin: 0; color: var(--gris); line-height: 1.4; }
+    .cadran b { display: block; color: var(--texte); font-size: 1.7rem; line-height: 1.25; }
+    .attente { height: 1.1rem; border-radius: 4px; background: #EBEAEE; margin: 0.8rem 0; }
+    .attente:nth-of-type(2) { width: 70%; }
+    /* Total du mois : le haut de la carte est bleu nuit, le détail est posé à cheval */
+    .st-key-carte_total { padding: 0 !important; overflow: hidden;
+        background: linear-gradient(var(--nuit) 180px, #FFFFFF 180px); }
+    .total { padding: 1.25rem; }
+    .total p { margin: 0; }
+    .total .titre-carte { color: #FFFFFF; }
+    .total .somme { color: #FFFFFF; text-align: center; margin-top: 0.3rem; }
+    .total .somme b { display: block; font-size: 2.05rem; line-height: 1.25; }
+    .total .detail { background: var(--fond); border-radius: 14px; box-shadow: 0 3px 8px rgba(42, 38, 39, 0.15);
+        padding: 0.6rem 1.1rem; margin: 1.3rem 0.2rem 0; }
+    .total .detail p { display: flex; justify-content: space-between; padding: 0.6rem 0; font-weight: 500; color: var(--texte); }
+    /* Listes : chaque ligne se touche sur toute sa largeur (le vrai bouton est posé dessus, transparent) */
+    [class*="st-key-rang_"] { position: relative; border-bottom: 1px solid var(--trait); gap: 0 !important; }
+    .rang { display: flex; align-items: center; gap: 0.9rem; min-height: 68px; padding: 0.5rem 0; }
+    .rang p { margin: 0; line-height: 1.35; }
+    .rang .quoi { flex: 1; min-width: 0; }
+    .rang .fort { font-weight: 500; font-size: 1.05rem; color: var(--nuit); }
+    .rang .fin { color: var(--gris); font-size: 0.94rem; }
+    .rang em { font-style: normal; font-weight: 500; color: var(--alerte); }
+    .rang .droite { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .rang .droite .fort { font-weight: 700; color: var(--texte); }
+    .rang .fleche { width: 9px; height: 9px; border: solid #97979D; border-width: 2px 2px 0 0; transform: rotate(45deg);
+        margin-right: 5px; flex: none; }
+    .jauge { height: 6px; border-radius: 3px; background: #E9E8EC; margin-top: 0.5rem; max-width: 170px; overflow: hidden; }
+    .jauge i { display: block; height: 100%; background: var(--or); }
+    [class*="st-key-rang_"] [data-testid="stElementContainer"]:has(.stButton) { position: absolute; inset: 0; width: 100% !important;
+        height: 100% !important; }
+    [class*="st-key-rang_"] .stButton, [class*="st-key-rang_"] .stButton > div { height: 100%; width: 100%; }
+    [class*="st-key-rang_"] .stButton button { width: 100%; height: 100%; border: 0; border-radius: 8px; background: transparent;
+        color: transparent !important; transform: none !important; translate: none !important; box-shadow: none !important; }
+    [class*="st-key-rang_"] .stButton button:hover { background: rgba(23, 42, 73, 0.04); }
+    [class*="st-key-rang_"] .stButton button:active { background: rgba(23, 42, 73, 0.12); }
+    .st-key-pied button, .st-key-pied a { min-height: 48px; background: #FFFFFF; }
+    .stButton button:focus-visible { outline: 3px solid var(--bleu); outline-offset: 2px; }
+
+    /* Carte des chiffres (TVA) */
+    .affiche { background: #FFFFFF; border: 1px solid #EFEEF1; border-radius: 16px; padding: 1.2rem 1.4rem 1.1rem; margin-bottom: 0.9rem; }
+    .affiche .ligne-haut { display: flex; align-items: baseline; gap: 0.7rem; }
+    .affiche .tag, .affiche .quoi { font-family: Ubuntu, sans-serif; font-weight: 700; font-size: 1.2rem; color: var(--nuit); }
     .affiche .corps { display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem;
         margin-top: 0.9rem; flex-wrap: wrap; }
-    .affiche .petit { margin: 0; color: var(--gris); font-size: 0.72rem; font-weight: 600; letter-spacing: 0.12em; }
-    .affiche .gros { margin: 0.1rem 0; font-family: 'Montserrat', sans-serif; font-weight: 800;
-        font-size: 2.6rem; color: var(--nuit); line-height: 1.1; }
-    .affiche .moyen { margin: 0.1rem 0; font-family: 'Montserrat', sans-serif; font-weight: 800;
-        font-size: 1.8rem; color: var(--nuit); }
+    .affiche .petit { margin: 0; color: var(--gris); font-size: 0.92rem; font-weight: 600; }
+    .affiche .gros { margin: 0.1rem 0; font-family: Ubuntu, sans-serif; font-weight: 700;
+        font-size: 2.4rem; color: var(--nuit); line-height: 1.1; }
+    .affiche .moyen { margin: 0.1rem 0; font-family: Ubuntu, sans-serif; font-weight: 700;
+        font-size: 1.7rem; color: var(--nuit); }
     .affiche .droite { text-align: right; }
-    .affiche .detail { margin: 0; color: #4A5A75; font-size: 0.92rem; }
-    .affiche .barre { height: 6px; background: #E4EAF3; border-radius: 99px; margin-top: 1rem; overflow: hidden; }
-    .affiche .barre div { height: 100%; background: linear-gradient(90deg, var(--or-fonce), var(--or));
-        border-radius: 99px; }
+    .affiche .detail { margin: 0; color: var(--gris); font-size: 0.95rem; }
     /* TVA : barre découpée par taux, puis une ligne par taux */
     .affiche .parts { display: flex; gap: 2px; height: 12px; margin-top: 1rem; border-radius: 99px; overflow: hidden; }
-    .affiche .reste { margin: 0.9rem 0 0; padding-top: 0.7rem; border-top: 1px solid #E4EAF3; color: #4A5A75; font-size: 0.95rem; }
+    .affiche .reste { margin: 0.9rem 0 0; padding-top: 0.7rem; border-top: 1px solid var(--trait); color: var(--gris); font-size: 0.95rem; }
     .affiche .reste b { color: var(--nuit); font-size: 1.1rem; }
     .affiche .taux { display: flex; flex-wrap: wrap; gap: 0.7rem 2rem; margin-top: 0.8rem; }
-    .affiche .taux p { margin: 0; color: #4A5A75; font-size: 0.9rem; }
+    .affiche .taux p { margin: 0; color: var(--gris); font-size: 0.92rem; }
     .affiche .taux b { color: var(--nuit); font-size: 1.05rem; }
     .affiche .taux i { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 0.45rem; }
-    /* Tuiles (entreprises, mois) */
-    [class*="st-key-tuile_"], [class*="st-key-choix_"] { background: #FFFFFF; border-radius: 18px !important;
-        box-shadow: 0 4px 16px rgba(23, 42, 73, 0.06); }
-    .tuile-nom { margin: 0; font-weight: 700; color: var(--nuit); letter-spacing: 0.04em; text-transform: uppercase;
-        font-size: 0.88rem; }
-    .tuile-nom .actif { color: var(--or); font-size: 0.8rem; }
-    .tuile-chiffre { margin: 0.2rem 0 0; font-family: 'Montserrat', sans-serif; font-weight: 800; font-size: 1.5rem;
-        color: var(--nuit); }
-    .tuile-detail { margin: 0; color: var(--gris); font-size: 0.85rem; }
-    /* Cartes « à vérifier » */
-    .carte-info { background: #FFFFFF; border: 1px solid var(--trait); border-radius: 16px; padding: 0.8rem 1rem;
-        margin-bottom: 0.7rem; box-shadow: 0 2px 10px rgba(23, 42, 73, 0.05); }
-    .carte-info .tag-carte { font-weight: 700; font-size: 0.7rem; letter-spacing: 0.14em; color: #C2410C; }
+    .tuile-detail { margin: 0; color: var(--gris); font-size: 0.92rem; }
+    /* Cartes d'information */
+    .carte-info { background: #FFFFFF; border: 1px solid #EFEEF1; border-radius: 12px; padding: 0.8rem 1rem; margin-bottom: 0.7rem; }
+    .carte-info .tag-carte { font-weight: 700; font-size: 0.92rem; color: var(--alerte); }
     .carte-info.info .tag-carte { color: var(--bleu); }
     .carte-info.ok .tag-carte { color: var(--vert); }
-    .carte-info p { margin: 0.2rem 0 0; color: var(--nuit); font-size: 0.95rem; }
-    /* Barre d'onglets en bas de l'écran */
-    .pastille { display: inline-block; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em;
+    .carte-info p { margin: 0.15rem 0 0; color: var(--nuit); font-size: 1rem; overflow-wrap: anywhere; }
+    .pastille { display: inline-block; font-size: 0.82rem; font-weight: 700;
         padding: 2px 10px; border-radius: 999px; margin-left: 8px; vertical-align: middle; }
-    .pastille.ok { background: #E3F4EE; color: #1E7F6A; }
-    .pastille.manque { background: #FBEBDD; color: #B4561E; }
-    .st-key-contexte { background: #FFFFFF; border: 1px solid var(--bordure, #DCE3EE); border-radius: 16px;
-        padding: 0.6rem 1rem 0.8rem; margin-bottom: 0.6rem; box-shadow: 0 6px 18px rgba(23, 42, 73, 0.05); }
-    .st-key-nav { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); width: min(720px, 97vw);
-        z-index: 999990; background: rgba(255, 255, 255, 0.97); backdrop-filter: blur(10px);
-        border: 1px solid var(--trait); border-radius: 26px; box-shadow: 0 12px 34px rgba(23, 42, 73, 0.18);
-        padding: 7px 8px; }
-    .st-key-nav [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; gap: 4px !important; }
+    .pastille.ok { background: #DDF0EA; color: #14614F; }
+    .pastille.manque { background: #FBE6DC; color: #9A330D; }
+    .st-key-contexte { background: #FFFFFF; border: 1px solid #EFEEF1; border-radius: 12px;
+        padding: 0.6rem 1rem 0.8rem; margin-bottom: 0.6rem; }
+    /* Barre d'onglets : posée en bas, sur toute la largeur */
+    .st-key-nav { position: fixed; bottom: 0; left: 0; width: 100%; z-index: 999990; background: #FFFFFF;
+        border-top: 1px solid var(--trait); padding: 4px 8px; }
+    .st-key-nav [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; gap: 0 !important; max-width: 720px;
+        width: 100%; margin: 0 auto; }
     .st-key-nav [data-testid="stColumn"] { min-width: 0 !important; width: auto !important; flex: 1 1 0 !important; }
-    .st-key-nav button { height: 60px; border-radius: 18px !important; padding: 4px 2px !important; }
+    .st-key-nav button { height: 58px; border: 0 !important; background: transparent !important; box-shadow: none !important;
+        color: var(--gris) !important; padding: 2px 0 !important; }
     .st-key-nav button > div > span { display: flex !important; flex-direction: column !important; align-items: center;
-        gap: 1px !important; }
+        gap: 2px !important; }
     .st-key-nav button > div > span > span:first-child { margin: 0 !important; }
-    .st-key-nav button p { font-size: 0.72rem !important; font-weight: 600; white-space: nowrap; }
-    .st-key-nav button [data-testid="stIconMaterial"] { font-size: 1.5rem !important; margin: 0 !important; }
-    .st-key-nav button[kind="tertiary"] { color: #7A879C; }
-    .st-key-nav button[kind="primary"] { background: var(--nuit) !important; color: var(--or) !important;
-        border: none !important; }
-    /* Cartes chiffres : fond blanc, liseré de couleur différent par colonne */
-    [data-testid="stMetric"] { background: #FFFFFF; border: 1px solid var(--trait) !important;
-        border-top: 4px solid var(--accent, var(--nuit)) !important; border-radius: 14px;
-        box-shadow: 0 4px 14px rgba(23, 42, 73, 0.06); padding: 0.9rem 1.1rem; }
-    [data-testid="stColumn"]:nth-child(4n+1) { --accent: var(--nuit); }
-    [data-testid="stColumn"]:nth-child(4n+2) { --accent: var(--or); }
-    [data-testid="stColumn"]:nth-child(4n+3) { --accent: var(--bleu); }
-    [data-testid="stColumn"]:nth-child(4n+4) { --accent: var(--vert); }
-    [data-testid="stMetricLabel"] p { text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.74rem;
-        font-weight: 600; color: var(--gris); }
-    [data-testid="stMetricValue"] { color: var(--nuit); font-family: 'Montserrat', sans-serif; font-weight: 700;
-        font-size: clamp(1.25rem, 1.9vw, 1.85rem); }
-    /* Bandeau de titre (tableau de bord, saisie, assistant) */
-    .bandeau { background: linear-gradient(120deg, #172A49 0%, #22406E 65%, #2F5A94 100%); color: #FFFFFF;
-        border-radius: 20px; padding: 1.2rem 1.5rem; margin: 0 0 1rem 0; position: relative; overflow: hidden;
-        box-shadow: 0 8px 24px rgba(23, 42, 73, 0.18); }
-    .bandeau::after { content: ""; position: absolute; right: -40px; top: -40px; width: 180px; height: 180px;
-        border-radius: 50%; border: 18px solid rgba(217, 164, 58, 0.18); }
-    .bandeau .titre { font-family: 'Montserrat', sans-serif; font-weight: 800; font-size: 1.8rem; margin: 0;
-        letter-spacing: 0.02em; text-transform: uppercase; }
-    .bandeau .trait { height: 3px; width: 56px; background: var(--or); border-radius: 2px; margin: 0.45rem 0; }
-    .bandeau .sous { color: #C9D5E8; font-size: 0.95rem; margin: 0; }
-    .bandeau .puce { display: inline-block; background: rgba(217, 164, 58, 0.18); color: #F3D08A;
-        border: 1px solid rgba(217, 164, 58, 0.45); border-radius: 999px; padding: 0.1rem 0.7rem;
-        font-size: 0.8rem; margin-left: 0.6rem; vertical-align: middle; text-transform: none; letter-spacing: 0; }
+    .st-key-nav button p { font-size: 0.8rem !important; font-weight: 600; white-space: nowrap; }
+    .st-key-nav button [data-testid="stIconMaterial"] { font-size: 1.4rem !important; margin: 0 !important; width: 52px !important; min-width: 52px;
+        height: 30px !important; line-height: 30px !important; border-radius: 9px; text-align: center; display: block; }
+    .st-key-nav button[kind="primary"] { color: var(--nuit) !important; }
+    .st-key-nav button[kind="primary"] p { font-weight: 700; }
+    .st-key-nav button[kind="primary"] [data-testid="stIconMaterial"] { background: var(--nuit); color: #F0C772; }
+    .st-key-nav button:active [data-testid="stIconMaterial"] { background: var(--trait); }
+    .st-key-nav button:focus-visible { outline: 3px solid var(--bleu); outline-offset: -3px; }
+    /* Chiffres */
+    [data-testid="stMetric"] { background: #FFFFFF; border: 1px solid #EFEEF1 !important; border-radius: 12px; padding: 0.8rem 1rem; }
+    [data-testid="stMetricLabel"] p { font-size: 0.95rem; color: var(--gris); }
+    [data-testid="stMetricValue"] { color: var(--nuit); font-family: Ubuntu, sans-serif; font-weight: 700;
+        font-size: clamp(1.25rem, 1.9vw, 1.75rem); }
     [data-baseweb="tab"] p { font-weight: 600; }
-    [data-testid="stExpander"] details { background: #FFFFFF; border-radius: 14px; }
-    [data-testid="stDataFrame"] { border-radius: 12px; overflow: hidden; }
-    [class*="st-key-choix_vue_"] { background: none; box-shadow: none; margin-bottom: 0.4rem; }
+    [data-testid="stExpander"] details { background: #FFFFFF; border-radius: 10px; }
+    [data-testid="stDataFrame"] { border-radius: 8px; overflow: hidden; }
+    [class*="st-key-choix_vue_"] { margin-bottom: 0.4rem; }
     [class*="st-key-choix_vue_"] button { min-height: 46px; }
     [class*="st-key-choix_vue_"] button p { font-weight: 700; }
 
     /* Streamlit Cloud pose son logo et un rond en bas à droite (environ 47 px de haut), par-dessus l'application :
-       quand l'écran est étroit, la barre du bas passe au-dessus pour que tous ses boutons restent libres */
+       quand l'écran est étroit, la barre garde cette hauteur libre sous ses boutons */
     @media (max-width: 1000px) {
-        .st-key-nav { bottom: 56px !important; }
-        .st-key-nav::after { content: ""; position: absolute; top: calc(100% + 1px); left: 50%; width: 100vw; height: 56px;
-            transform: translateX(-50%); pointer-events: none;
-            background: linear-gradient(180deg, rgba(245, 247, 251, 0) 0%, #F5F7FB 45%); }
-        #rotta-haut { bottom: 146px !important; }
-        [data-testid="stMainBlockContainer"] { padding-bottom: 13rem !important; }
+        .st-key-nav { padding-bottom: 52px; }
+        [data-testid="stMainBlockContainer"] { padding-bottom: 10rem !important; }
     }
 
     /* ---------------------------------------------------------------- téléphone */
@@ -201,48 +221,41 @@ st.markdown(
             flex: 1 1 0 !important; min-width: 0 !important; width: auto !important; }
         [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-voir_"]) > [data-testid="stColumn"]:first-child {
             flex: 1 1 100% !important; }
-        [data-testid="stMainBlockContainer"] { padding: 0.6rem 0.85rem 13rem !important; }
-        /* barre du bas : icônes et libellés lisibles */
-        .st-key-nav { width: calc(100vw - 16px); border-radius: 22px;
-            padding: 5px 5px; }
-        .st-key-nav [data-testid="stHorizontalBlock"] { gap: 2px !important; }
-        .st-key-nav button { height: 56px; border-radius: 16px !important; }
-        .st-key-nav button { padding: 4px 0 !important; }
-        .st-key-nav button p { font-size: 0.62rem !important; letter-spacing: -0.01em; overflow: visible;
-            text-overflow: clip; }
-        .affiche .tag, .affiche .quoi { white-space: nowrap; }
-        .affiche .quand { display: none; }
+        [data-testid="stMainBlockContainer"] { padding: 0.6rem 1.1rem 10rem !important; }
+        .st-key-nav { padding-left: 2px; padding-right: 2px; }
+        .st-key-nav button p { font-size: clamp(0.65rem, 3vw, 0.75rem) !important; overflow: visible; text-overflow: clip; }
         .affiche .droite { text-align: left; }
-        .st-key-nav button [data-testid="stIconMaterial"] { font-size: 1.45rem !important; }
-        /* en-têtes plus compacts */
-        .entete { gap: 0.6rem; margin-bottom: 0.7rem; }
-        .entete img { width: 40px; height: 40px; }
-        .entete .titre { font-size: 1.45rem; }
-        .entete .sur { font-size: 0.6rem; letter-spacing: 0.12em; }
-        .entete .date { display: none; }
-        .bandeau { padding: 0.9rem 1.1rem; border-radius: 18px; margin-bottom: 0.7rem; }
-        .bandeau .titre { font-size: 1.35rem; }
-        .bandeau::after { width: 120px; height: 120px; right: -36px; top: -36px; border-width: 14px; }
-        .section { font-size: 1rem; margin-top: 1.1rem; padding-top: 0.8rem; }
+        .st-key-tete [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; }
+        .st-key-tete [data-testid="stColumn"] { min-width: 0 !important; width: auto !important; flex: 1 1 0 !important; }
+        .entete { padding: 0.75rem 1rem; }
+        .entete .titre { font-size: 1.25rem; }
+        [class*="st-key-carte_"]:not(.st-key-carte_total) { padding: 1.1rem !important; }
+        .cadran img { width: 124px; }
+        .section { font-size: 1.12rem; margin-top: 0.9rem; }
+        .st-key-carte_entreprises [data-testid="stHorizontalBlock"], .st-key-carte_entreprises > div { gap: 0 !important; }
+        /* boutons du bas de l'accueil : le premier sur toute la largeur, puis deux par ligne */
+        .st-key-pied [data-testid="stColumn"]:first-child { flex-basis: 100% !important; }
+        .st-key-pied [data-testid="stHorizontalBlock"] { flex-wrap: wrap !important; gap: 0.5rem !important; }
+        .st-key-pied [data-testid="stColumn"]:not(:first-child) { flex: 1 1 calc(50% - 0.25rem) !important; min-width: calc(50% - 0.25rem) !important;
+            width: auto !important; }
         /* barre Entreprise / Mois : les deux choix côte à côte */
-        .st-key-contexte { padding: 0.45rem 0.7rem 0.6rem; border-radius: 14px; }
+        .st-key-contexte { padding: 0.45rem 0.7rem 0.6rem; }
         .st-key-contexte [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; gap: 0.5rem !important; }
         .st-key-contexte [data-testid="stColumn"] { min-width: 0 !important; width: auto !important;
             flex: 1 1 0 !important; }
-        .st-key-contexte label p { font-size: 0.72rem !important; }
+        .st-key-contexte label p { font-size: 0.82rem !important; }
         /* cartes chiffres : deux par ligne, compactes */
         [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [data-testid="stMetric"]) {
             flex-wrap: wrap !important; gap: 0.55rem !important; }
         [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [data-testid="stMetric"]) > [data-testid="stColumn"] {
             min-width: calc(50% - 0.3rem) !important; width: calc(50% - 0.3rem) !important;
             flex: 1 1 calc(50% - 0.3rem) !important; }
-        [data-testid="stMetric"] { padding: 0.6rem 0.75rem; border-radius: 12px; border-top-width: 3px !important; }
-        [data-testid="stMetricLabel"] p { font-size: 0.62rem; letter-spacing: 0.06em; }
+        [data-testid="stMetric"] { padding: 0.6rem 0.75rem; }
+        [data-testid="stMetricLabel"] p { font-size: 0.85rem; }
         [data-testid="stMetricValue"] { font-size: 1.2rem; }
-        .affiche { padding: 0.9rem 1rem; border-radius: 18px; }
+        .affiche { padding: 0.9rem 1rem; }
         .affiche .gros { font-size: 1.9rem; }
         .affiche .moyen { font-size: 1.35rem; }
-        body #rotta-haut { right: 14px; bottom: 92px; width: 44px; height: 44px; line-height: 44px; }
     }
     </style>
     """,
@@ -332,26 +345,23 @@ ss_["activite"] = _maintenant
 if config.APP_PASSWORD and not st.session_state.get("connecte"):
     st.markdown(
         """<style>
-        [data-testid="stAppViewContainer"] { background: radial-gradient(1100px 620px at 50% -12%, #2F5A94 0%,
-            #172A49 52%, #0E1A30 100%); }
+        [data-testid="stAppViewContainer"] { background: #172A49; }
         [data-testid="stHeader"] { background: transparent; }
-        .st-key-connexion { background: #FFFFFF; border-radius: 28px; padding: 2.4rem 2.2rem 1.8rem;
-            box-shadow: 0 30px 70px rgba(0, 0, 0, 0.35); max-width: 430px; margin: 7vh auto 0; }
+        .st-key-connexion { background: #FFFFFF; border-radius: 16px; padding: 2.4rem 2.2rem 1.8rem;
+            max-width: 430px; margin: 7vh auto 0; }
         .st-key-connexion [data-testid="stForm"] { border: none; padding: 0; }
         .logo-connexion { text-align: center; }
         .logo-connexion img { width: 210px; max-width: 80%; }
-        .logo-connexion .trait { width: 44px; height: 3px; background: #D9A43A; border-radius: 2px;
+        .logo-connexion .trait { width: 44px; height: 3px; background: #D6A03E; border-radius: 2px;
             margin: 1.2rem auto 0.8rem; }
-        .logo-connexion p { margin: 0 0 1.2rem; color: #6B7A93; font-size: 0.78rem; letter-spacing: 0.18em;
-            font-weight: 600; text-transform: uppercase; }
-        .pied-connexion { text-align: center; color: rgba(230, 236, 245, 0.6); font-size: 0.78rem;
-            letter-spacing: 0.08em; margin-top: 1.4rem; }
+        .logo-connexion p { margin: 0 0 1.2rem; color: #65656B; font-size: 1rem; }
+        .pied-connexion { text-align: center; color: #C9D3E3; font-size: 0.9rem; margin-top: 1.4rem; }
         </style>""",
         unsafe_allow_html=True,
     )
     with st.container(key="connexion"):
         st.markdown(f'<div class="logo-connexion"><img src="data:image/png;base64,{LOGO_B64}" alt="ROTTA">'
-                    '<div class="trait"></div><p>Espace paie · Salariés CDD</p></div>', unsafe_allow_html=True)
+                    '<div class="trait"></div><p>Espace paie, salariés CDD</p></div>', unsafe_allow_html=True)
         with st.form("form_connexion", border=False):
             # Identifiant + autocomplete : permet à Safari de proposer le mot de passe enregistré
             # dans « Mots de passe » (iCloud) et de le remplir avec Face ID / Touch ID.
@@ -379,7 +389,7 @@ if config.APP_PASSWORD and not st.session_state.get("connecte"):
             st.error("Mot de passe incorrect.")
     if st.session_state.get("sortie_volontaire"):
         ecrire_cookie("", 0)  # oublie cet appareil
-    st.markdown('<p class="pied-connexion">Accès réservé · ROTTA Gestion administrative</p>', unsafe_allow_html=True)
+    st.markdown('<p class="pied-connexion">Accès réservé</p>', unsafe_allow_html=True)
     st.stop()
 
 if st.session_state.pop("poser_cookie", False):
@@ -634,7 +644,12 @@ def _lire_drive(action: str, ent: str, generation: int):
         with m["verrou"]:
             if m["generation"] == generation:  # rien n'a été modifié pendant la lecture
                 m["donnees"][_cle_drive(action, ent)] = (time.time(), val, generation)
+            m.setdefault("pannes", set()).discard(_cle_drive(action, ent))
         return val
+    except Exception:
+        with m["verrou"]:
+            m.setdefault("pannes", set()).add(_cle_drive(action, ent))  # l'accueil le signale
+        raise
     finally:
         with m["verrou"]:
             m["en_cours"].pop((*_cle_drive(action, ent), generation), None)
@@ -697,6 +712,13 @@ def deja_lu(action: str, ent: str = ""):
     """Ce qui est en mémoire, sans jamais attendre (None si rien) ; une relecture part si besoin."""
     val, _ = _tache_drive(action, ent, ancien_accepte=True)
     return None if val is None else _vue(action, ent, val)
+
+
+def en_panne(action: str, ent: str = "") -> bool:
+    """La dernière lecture a échoué (le Drive n'a pas répondu)."""
+    m = _memoire_drive()
+    with m["verrou"]:
+        return _cle_drive(action, C.canonique(ent) if ent else "") in m.get("pannes", ())
 
 
 def precharger_drive(ent: str) -> None:
@@ -860,7 +882,7 @@ def suivi_taches() -> None:
         finies = [(t, x) for t, x in taches if x["etat"] != "en_cours"]
         if attente:
             st.markdown(
-                f'<div class="carte-info info envoi-en-cours"><span class="tag-carte">⏳ GOOGLE DRIVE</span><p>'
+                f'<div class="carte-info info envoi-en-cours"><span class="tag-carte">Google Drive</span><p>'
                 f'{pluriel(len(attente), "document")} en cours… Vous pouvez continuer : '
                 + html.escape(", ".join(x["libelle"] for x in attente[:4])) + ("…" if len(attente) > 4 else "")
                 + "</p></div>", unsafe_allow_html=True)
@@ -894,8 +916,8 @@ PAGES = [
     ("ia", "Assistant", ":material/smart_toy:"),
 ]
 # Onglets qui regroupent deux pages : le choix s'affiche en haut de l'écran, le dernier utilisé est retenu.
-VUES = {"dash": {"dash": "📊 Tableau", "cotis": "🧮 Cotisations"},
-        "archives": {"archives": "🗄️ Archives", "dossier": "📒 Dossier comptable"}}
+VUES = {"dash": {"dash": ":material/table_chart: Tableau", "cotis": ":material/calculate: Cotisations"},
+        "archives": {"archives": ":material/inventory_2: Archives", "dossier": ":material/menu_book: Dossier comptable"}}
 groupe = next((g for g, v in VUES.items() if page in v), None)
 if groupe:
     ss[f"vue_{groupe}"] = page
@@ -932,32 +954,20 @@ def pluriel(n: int, mot: str) -> str:
     return f"{n} {mot}{'s' if n > 1 else ''}"
 
 
-def bandeau(titre: str, sous: str, puce: str = "") -> None:
-    st.markdown(
-        f'<div class="bandeau"><p class="titre">{html.escape(titre)}'
-        + (f'<span class="puce">{html.escape(puce)}</span>' if puce else "")
-        + f'</p><div class="trait"></div><p class="sous">{html.escape(sous)}</p></div>',
-        unsafe_allow_html=True,
-    )
-
-
 def entete(titre: str, sous: str = "") -> None:
-    st.markdown(
-        f'<div class="entete"><img src="data:image/png;base64,{EMBLEME_B64}" alt="ROTTA">'
-        f'<div><p class="sur">ROTTA · Gestion administrative</p><p class="titre">{html.escape(titre)}</p></div>'
-        + (f'<p class="date">{html.escape(sous)}</p>' if sous else "") + "</div>",
-        unsafe_allow_html=True,
-    )
+    """Bandeau bleu nuit en haut de page : titre à gauche, date (ou mois) à droite."""
+    st.markdown(f'<div class="entete"><p class="titre">{html.escape(titre)}</p>'
+                + (f'<p class="date">{html.escape(sous)}</p>' if sous else "") + "</div>", unsafe_allow_html=True)
 
 
 def section(titre: str) -> None:
     st.markdown(f'<p class="section">{html.escape(titre)}</p>', unsafe_allow_html=True)
 
 
-JOURS = ["LUN", "MAR", "MER", "JEU", "VEN", "SAM", "DIM"]
+JOURS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"]
 MOIS_COURTS = ["JANV", "FÉVR", "MARS", "AVR", "MAI", "JUIN", "JUIL", "AOÛT", "SEPT", "OCT", "NOV", "DÉC"]
 auj = date.today()
-AUJOURDHUI = f"{JOURS[auj.weekday()]} {auj.day} {MOIS_COURTS[auj.month - 1]}"
+AUJOURDHUI = f"{JOURS[auj.weekday()]} {auj.day}{'er' if auj.day == 1 else ''} {sheets.MOIS[auj.month - 1]}"
 
 
 def donnees_mois(tabs: dict) -> pd.DataFrame:
@@ -994,7 +1004,42 @@ def euros(v: float) -> str:
 if C.DRIVE_URL and C.DRIVE_JETON:
     suivi_taches()  # envois Drive en arrière-plan : en cours, réussis, erreurs
 
+def cadran(faits: int, total: int) -> str:
+    """Boussole d'avancement : un trait par salarié (60 au plus), dorés quand le BS est finalisé. Renvoie une image."""
+    n = min(total, 60) or 24
+    dores = round(faits / total * n) if total else 0
+    traits = "".join(
+        f'<line x1="100" y1="{4 if i < dores else 9}" x2="100" y2="26" transform="rotate({i * 360 / n:.2f} 100 100)" '
+        f'stroke="{"#D6A03E" if i < dores else "#D6D5DA"}" stroke-width="{min(8, 170 / n) if i < dores else min(5, 110 / n):.1f}"/>'
+        for i in range(n))
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><circle cx="100" cy="100" r="66" fill="none" '
+           f'stroke="#E8EAED" stroke-width="2"/>{traits}<g transform="rotate({max(dores - 0.5, 0) * 360 / n:.1f} 100 100)">'
+           '<path d="M100 42 113 100H87Z" fill="#D6A03E"/><path d="M100 158 87 100h26Z" fill="#fff" stroke="#8D8D93" '
+           'stroke-width="3" stroke-linejoin="round"/><circle cx="100" cy="100" r="8" fill="#fff" stroke="#172A49" '
+           'stroke-width="4"/></g></svg>')
+    return (f'<img alt="{faits} BS finalisés sur {total}" src="data:image/svg+xml;base64,'
+            f'{base64.b64encode(svg.encode()).decode()}">')
+
+
+def titre_carte(titre: str) -> None:
+    st.markdown(f'<p class="titre-carte">{html.escape(titre)}</p>', unsafe_allow_html=True)
+
+
+def ligne_touchable(cle_: str, contenu: str, libelle: str, **bouton) -> None:
+    """Ligne d'une liste : toute sa surface est un bouton (transparent, posé dessus) que VoiceOver lit avec `libelle`."""
+    with st.container(key=f"rang_{cle_}"):
+        st.markdown(f'<div class="rang">{contenu}</div>', unsafe_allow_html=True)
+        st.button(libelle, key=f"aller_{cle_}", width="stretch", **bouton)
+
+
 if page == "accueil":
+    with st.container(key="tete"):
+        g_t, d_t = st.columns([1, 1], vertical_alignment="center")
+        g_t.markdown(f'<p class="marque"><img src="data:image/png;base64,{EMBLEME_B64}" alt="">ROTTA</p>',
+                     unsafe_allow_html=True)
+        ss["mois_accueil"] = onglet
+        d_t.selectbox("Mois affiché", onglets, key="mois_accueil", label_visibility="collapsed",
+                      on_change=lambda: ss.update(onglet=ss["mois_accueil"] or onglet))
     entete("Accueil", AUJOURDHUI)
     for cle_m, affiche in (("mois_auto_ok", st.success), ("mois_auto_err", st.warning), ("ent_ok", st.success)):
         if msg := ss.pop(cle_m, None):
@@ -1003,57 +1048,47 @@ if page == "accueil":
     km = ind.kpis(tout)
     sal = ind.salaries(tout)
     avec_bs = int((pd.to_numeric(sal.get(C.COL_BS, pd.Series(dtype=float)), errors="coerce").fillna(0) > 0).sum())
-    avancement = avec_bs / len(sal) * 100 if len(sal) else 0
-    en_cours = PERIODES.get(onglet) == (auj.year, auj.month)
-    st.markdown(
-        f'''<div class="affiche">
-          <div class="ligne-haut"><span class="tag">{"CE MOIS-CI" if en_cours else "MOIS AFFICHÉ"}</span>
-            <span class="quoi">{html.escape(onglet.upper())}</span><span class="quand">{pluriel(len(du_mois), "entreprise")}</span></div>
-          <div class="corps">
-            <div><p class="petit">ESTIMATION DU MOIS</p><p class="gros">{ind.fmt_eur(km["estimation"], 0)}</p>
-              <p class="detail">{pluriel(km["nb_salaries"], "salarié")} · {ind.fmt_nb(km["heures"], 0)} h ·
-              acomptes {ind.fmt_eur(km["acp"], 0)}</p></div>
-            <div class="droite"><p class="petit">BS FINALISÉS</p><p class="moyen">{avec_bs} / {len(sal)}</p>
-              <p class="detail">indemnités {ind.fmt_eur(km["indemnites"], 0)}</p></div>
-          </div>
-          <div class="barre"><div style="width:{avancement:.0f}%"></div></div>
-        </div>''',
-        unsafe_allow_html=True,
-    )
-    if len(onglets) > 1:
-        ss["pastille_mois"] = onglet
-        st.pills("Mois", onglets[-12:] if onglet in onglets[-12:] else onglets, key="pastille_mois",
-                 label_visibility="collapsed", on_change=lambda: ss.update(onglet=ss["pastille_mois"] or onglet))
 
-    section("À faire")
-    zone_faire = st.container()  # remplie en dernier : la page s'affiche sans attendre les lectures
+    # « À faire » est rempli en dernier : la page s'affiche sans attendre les lectures
+    attente = '<div class="attente"></div>' * 3
+    zone_note = st.container()
+    haut_g, haut_d = st.columns(2)
+    with haut_g.container(border=True, key="carte_action", height="stretch"):
+        zone_action = st.empty()
+        zone_action.markdown(f'<p class="sur">Recherche des choses à faire…</p>{attente}', unsafe_allow_html=True)
+    with haut_d.container(border=True, key="carte_bs", height="stretch"):
+        titre_carte("Bulletins finalisés")
+        st.markdown(f'<div class="cadran">{cadran(avec_bs, len(sal))}<p><b>{avec_bs} sur {len(sal)}</b>'
+                    f'{html.escape(onglet)}</p></div>', unsafe_allow_html=True)
+    bas_g, bas_d = st.columns(2)
+    with bas_g.container(border=True, key="carte_suite", height="stretch"):
+        titre_carte("Ensuite")
+        zone_suite = st.empty()
+        zone_suite.markdown(attente, unsafe_allow_html=True)
+    with bas_d.container(border=True, key="carte_total", height="stretch"):
+        lignes_t = [("Salariés", str(km["nb_salaries"])), ("Heures", ind.fmt_nb(km["heures"], 0)),
+                    ("Acomptes", ind.fmt_eur(km["acp"], 0)), ("Indemnités", ind.fmt_eur(km["indemnites"], 0))]
+        st.markdown(f'<div class="total"><p class="titre-carte">Total du mois</p><p class="somme">Estimation'
+                    f'<b>{ind.fmt_eur(km["estimation"], 0)}</b></p><div class="detail">'
+                    + "".join(f"<p><span>{a}</span><b>{b}</b></p>" for a, b in lignes_t) + "</div></div>",
+                    unsafe_allow_html=True)
 
-    section("Entreprises")
-    tuiles = list(du_mois.values())
-    for debut in range(0, len(tuiles) + 1, 3):  # la dernière case sert à ajouter une entreprise
-        cols = st.columns(3)
-        for i, col in enumerate(cols, start=debut):
-            if i < len(tuiles):
-                t = tuiles[i]
-                k = ind.kpis(t.df)
-                reste = len(acc.sans_bs(t))
-                with col.container(border=True, key=f"tuile_{i}"):
-                    st.markdown(
-                        f'<p class="tuile-nom">{html.escape(t.nom)}</p>'
-                        f'<p class="tuile-chiffre">{ind.fmt_eur(k["estimation"], 0)}</p>'
-                        f'<p class="tuile-detail">{pluriel(k["nb_salaries"], "salarié")} · {ind.fmt_nb(k["heures"], 0)} h · '
-                        f'BS {k["nb_salaries"] - reste}/{k["nb_salaries"]}</p>',
-                        unsafe_allow_html=True,
-                    )
-                    st.button("Ouvrir", key=f"ouvrir_{i}", icon=":material/arrow_forward:", on_click=aller,
-                              args=("dash",), kwargs={"entreprise": t.nom}, type="tertiary")
-            elif i == len(tuiles):
-                with col.container(border=True, key="tuile_nouvelle"):
-                    st.markdown('<p class="tuile-nom">Une de plus ?</p><p class="tuile-detail">Ajoute son tableau vide dans '
-                                "le mois affiché.</p>", unsafe_allow_html=True)
-                    if st.button("Nouvelle entreprise", icon=":material/add_business:", key="btn_nouvelle_ent",
-                                 width="stretch"):
-                        fenetre_nouvelle_entreprise(tables, onglets, onglet)
+    with st.container(border=True, key="carte_entreprises"):
+        titre_carte("Entreprises")
+        for i, t in enumerate(du_mois.values()):
+            if i % 2 == 0:
+                cols_e = st.columns(2, gap="large")
+            k = ind.kpis(t.df)
+            n_e = k["nb_salaries"]
+            faits_e = n_e - len(acc.sans_bs(t))
+            with cols_e[i % 2]:
+                ligne_touchable(
+                    f"ent_{i}",
+                    f'<div class="quoi"><p class="fort">{html.escape(t.nom)}</p><div class="jauge">'
+                    f'<i style="width:{faits_e / n_e * 100 if n_e else 0:.0f}%"></i></div></div><div class="droite">'
+                    f'<p class="fort">{ind.fmt_eur(k["estimation"], 0)}</p>'
+                    f'<p class="fin">{faits_e} BS sur {n_e}, {ind.fmt_nb(k["heures"], 0)} h</p></div>',
+                    f"Ouvrir {t.nom}", on_click=aller, args=("dash",), kwargs={"entreprise": t.nom})
 
     with st.expander("Comparer les mois", icon=":material/calendar_month:"):
         lignes_m = []
@@ -1070,55 +1105,97 @@ if page == "accueil":
         if st.button("Préparer un mois à l'avance", icon=":material/calendar_add_on:", width="stretch"):
             fenetre_nouveau_mois(onglets, onglets[-1])
 
-    a = st.columns(3)
-    if a[0].button("Actualiser", icon=":material/refresh:", width="stretch"):
-        ss["dossier_version"] = ss.get("dossier_version", 0) + 1
-        actualiser()
-    a[1].link_button("Google Sheet", classeur.url, icon=":material/open_in_new:", width="stretch")
-    if config.APP_PASSWORD and a[2].button("Se déconnecter", icon=":material/logout:", width="stretch",
-                                           help="Ferme la session et oublie cet appareil."):
-        st.session_state.clear()
-        st.session_state["sortie_volontaire"] = True  # ne pas se reconnecter avec l'ancien cookie
-        st.rerun()
+    with st.container(key="pied"):
+        a = st.columns(4 if config.APP_PASSWORD else 3)
+        if a[0].button("Ajouter une entreprise", icon=":material/add_business:", key="btn_nouvelle_ent", width="stretch",
+                       help="Ajoute son tableau vide dans le mois affiché."):
+            fenetre_nouvelle_entreprise(tables, onglets, onglet)
+        if a[1].button("Actualiser", icon=":material/refresh:", width="stretch"):
+            ss["dossier_version"] = ss.get("dossier_version", 0) + 1
+            actualiser()
+        a[2].link_button("Google Sheet", classeur.url, icon=":material/open_in_new:", width="stretch")
+        if config.APP_PASSWORD and a[3].button("Se déconnecter", icon=":material/logout:", width="stretch",
+                                               help="Ferme la session et oublie cet appareil."):
+            st.session_state.clear()
+            st.session_state["sortie_volontaire"] = True  # ne pas se reconnecter avec l'ancien cookie
+            st.rerun()
 
-    with zone_faire:
-        ventes_a, devis_a, imports_a, note_a = [], [], [], ""
-        try:
-            toutes_a = get_ventes(classeur, ss.setdefault("dossier_version", 0))
-            ventes_a, devis_a, imports_a = toutes_a[0], toutes_a[4], toutes_a[6]
-        except Exception:  # noqa: BLE001 - l'accueil s'affiche quand même
-            note_a = "Les ventes Isanet n'ont pas pu être lues : les retards de paiement ne sont pas affichés."
-        docs_a = {}
-        if C.DRIVE_URL and C.DRIVE_JETON:
-            for t in du_mois.values():  # sans jamais attendre le Drive
-                try:
-                    docs_a[t.nom] = deja_lu("docs", t.nom)
-                except drive.ErreurDrive:
-                    docs_a[t.nom] = None
-        per_a = PERIODES.get(onglet)
-        prec_a = None
-        if per_a:
-            prec_a = max((o for o, p in PERIODES.items() if p < per_a), key=PERIODES.get, default=None)
-        liste_a = acc.a_faire(onglet, list(du_mois.values()), [t for t in tables.values() if t.onglet == prec_a],
-                              PERIODES.get(prec_a), docs_a, ventes_a, devis_a, periode=per_a, imports=imports_a)
+    # ---- À faire : la première action en grand, les autres dans « Ensuite »
+    ventes_a, devis_a, imports_a, ventes_lues = [], [], [], True
+    try:
+        toutes_a = get_ventes(classeur, ss.setdefault("dossier_version", 0))
+        ventes_a, devis_a, imports_a = toutes_a[0], toutes_a[4], toutes_a[6]
+    except Exception:  # noqa: BLE001 - l'accueil s'affiche quand même
+        ventes_lues = False
+    docs_a, drive_muet, drive_en_lecture = {}, False, []
+    if C.DRIVE_URL and C.DRIVE_JETON:
+        for t in du_mois.values():  # sans jamais attendre le Drive
+            muet_t = en_panne("docs", t.nom)  # avant deja_lu, qui relance une lecture
+            docs_a[t.nom] = deja_lu("docs", t.nom)
+            if docs_a[t.nom] is None:
+                drive_muet = drive_muet or muet_t
+                if not muet_t:
+                    drive_en_lecture.append(t.nom)
+    per_a = PERIODES.get(onglet)
+    prec_a = None
+    if per_a:
+        prec_a = max((o for o, p in PERIODES.items() if p < per_a), key=PERIODES.get, default=None)
+    liste_a = acc.a_faire(onglet, list(du_mois.values()), [t for t in tables.values() if t.onglet == prec_a],
+                          PERIODES.get(prec_a), docs_a, ventes_a, devis_a, periode=per_a, imports=imports_a)
 
-        def carte_action(i: int, x: dict) -> None:
-            g, d_ = st.columns([5, 1.5], vertical_alignment="center")
-            with g:
-                carte(x["niveau"], x["tag"], x["texte"])
-            d_.button(x["bouton"], key=f"faire_{i}", icon=":material/arrow_forward:", width="stretch", on_click=aller,
-                      args=(x["page"],), kwargs=x["choix"])
+    with zone_note:
+        if drive_muet:
+            st.warning("Le Drive ne répond pas : les documents à classer et les DPAE ne sont pas tous vérifiés. "
+                       "Le reste est à jour.", icon=":material/cloud_off:")
+            if st.button("Réessayer", key="relire_drive", icon=":material/refresh:"):
+                oublier_drive()
+                st.rerun()
+        if not ventes_lues:
+            st.warning("Les ventes Isanet n'ont pas pu être lues : les retards de paiement ne sont pas affichés.",
+                       icon=":material/info:")
 
-        if not liste_a:
-            carte("ok", "TOUT EST EN ORDRE", "Rien à faire pour ce mois.")
-        for i, x in enumerate(liste_a[:4]):
-            carte_action(i, x)
-        if len(liste_a) > 4:
-            with st.expander(f"Voir la suite ({len(liste_a) - 4})"):
-                for i, x in enumerate(liste_a[4:], start=4):
-                    carte_action(i, x)
-        if note_a:
-            st.caption(note_a)
+    with zone_action.container():
+        if liste_a:
+            x = liste_a[0]
+            st.markdown(f'<p class="sur">À faire en premier</p><p class="grand">{html.escape(x["titre"])}</p>'
+                        f'<p class="texte"><b>{html.escape(x["entreprise"])}.</b> {html.escape(x["texte"])}</p>',
+                        unsafe_allow_html=True)
+            st.button(x["bouton"], key="faire_0", type="primary", icon=":material/arrow_forward:", icon_position="right",
+                      on_click=aller, args=(x["page"],), kwargs=x["choix"])
+        elif drive_en_lecture or drive_muet or not ventes_lues:
+            st.markdown('<p class="grand">Rien à faire pour l\'instant</p><p class="texte">Tout n\'a pas encore pu être '
+                        'vérifié.</p>', unsafe_allow_html=True)
+        else:
+            st.markdown('<p class="grand">Tout est en ordre</p><p class="texte">Rien à faire pour ce mois. La prochaine '
+                        'action s\'affichera ici.</p>', unsafe_allow_html=True)
+
+    def ligne_action(i: int, x: dict) -> None:
+        urgent = ', <em>urgent</em>' if x["poids"] == acc.URGENT else ""
+        ligne_touchable(f"faire_{i}", f'<div class="quoi"><p class="fort">{html.escape(x["titre"])}</p>'
+                        f'<p class="fin">{html.escape(x["entreprise"])}{urgent}</p></div><i class="fleche"></i>',
+                        f'{x["bouton"]} : {x["titre"]}, {x["entreprise"]}', on_click=aller, args=(x["page"],),
+                        kwargs=x["choix"])
+
+    with zone_suite.container():
+        for i, x in enumerate(liste_a[1:5], start=1):
+            ligne_action(i, x)
+        if len(liste_a) > 5:
+            with st.expander(f"Voir la suite ({len(liste_a) - 5})"):
+                for i, x in enumerate(liste_a[5:], start=5):
+                    ligne_action(i, x)
+        if len(liste_a) < 2:
+            st.markdown('<p class="texte">Rien d\'autre à faire.</p>', unsafe_allow_html=True)
+        if drive_en_lecture:
+            st.caption("Lecture des documents du Drive en cours…")
+
+    if drive_en_lecture:
+        @st.fragment(run_every=2.0)
+        def attendre_drive() -> None:
+            """Complète la liste dès que le Drive a répondu pour toutes les entreprises (ou qu'il est en panne)."""
+            if all(deja_lu("docs", n) is not None or en_panne("docs", n) for n in drive_en_lecture):
+                st.rerun()
+
+        attendre_drive()
 
 
 def pages_apercu(contenu: bytes, mime: str, maxi: int = 15) -> list[bytes]:
@@ -1249,7 +1326,7 @@ def fenetre_renommer(doc: dict) -> None:
 
 def carte_document(d: dict, cle_: str, detail: str) -> None:
     if d.get("en_cours"):
-        detail = "⏳ Envoi en cours · " + detail
+        detail = "Envoi en cours · " + detail
     if d.get("archive") and d.get("id"):  # documents des archives : renommables et déplaçables
         l1, l4, l5, l2, l3 = st.columns([11, 1.3, 1.3, 1.3, 1.3], vertical_alignment="center")
         if l4.button("", icon=":material/edit:", key=f"ren_{cle_}", help="Renommer ce document", width="stretch"):
@@ -1350,7 +1427,7 @@ def genre_doc(d: dict) -> str:
 
 def drive_non_relie() -> None:
     st.markdown(
-        '<div class="carte-info info"><span class="tag-carte">GOOGLE DRIVE NON RELIÉ</span>'
+        '<div class="carte-info info"><span class="tag-carte">Google Drive non relié</span>'
         "<p>Pour envoyer vos factures et tickets sur votre Drive, installez le script ROTTA sur votre compte "
         "Google puis ajoutez <b>DRIVE_URL</b> et <b>DRIVE_JETON</b> dans les Secrets de l'application "
         "(voir le guide).</p></div>",
@@ -1365,8 +1442,8 @@ if page == "docs":
     vue_docs = st.segmented_control(
         "Où va le document ?", ["archive", "classer", "dossier"], key="choix_vue_docs", required=True, width="stretch",
         label_visibility="collapsed",
-        format_func={"archive": "🗄️ Document archive", "classer": "📥 À classer",
-                     "dossier": "📒 Document dossier"}.get) or "archive"
+        format_func={"archive": ":material/inventory_2: Document archive", "classer": ":material/move_to_inbox: À classer",
+                     "dossier": ":material/menu_book: Document dossier"}.get) or "archive"
     st.caption(f"Déposez vos documents en vrac dans le dossier « {drive.DOSSIER_A_CLASSER} » : ROTTA les lit et vous propose où "
                "les ranger." if vue_docs == "classer" else
                "Factures d'achat, tickets et notes de frais : envoyés sur le Drive et classés dans les Archives."
@@ -1376,7 +1453,7 @@ if page == "docs":
 if page == "docs" and vue_docs == "archive":
     if not (C.DRIVE_URL and C.DRIVE_JETON):
         st.markdown(
-            '<div class="carte-info info"><span class="tag-carte">GOOGLE DRIVE NON RELIÉ</span>'
+            '<div class="carte-info info"><span class="tag-carte">Google Drive non relié</span>'
             "<p>Pour envoyer vos factures et tickets sur votre Drive, installez le script ROTTA sur votre compte "
             "Google puis ajoutez <b>DRIVE_URL</b> et <b>DRIVE_JETON</b> dans les Secrets de l'application "
             "(voir le guide).</p></div>",
@@ -1450,7 +1527,7 @@ if page == "docs" and vue_docs == "archive":
                                                   ("Mon Drive", [d for d in sous if not d.get("partage")])]
             for titre, liste in groupes:
                 if titre and liste:
-                    st.markdown(f"<p class='tuile-detail' style='margin-top:.6rem'>{titre.upper()}</p>",
+                    st.markdown(f"<p class='tuile-detail' style='margin-top:.6rem'>{titre}</p>",
                                 unsafe_allow_html=True)
                 for d in liste:
                     st.button(d["nom"], key=f"dossier_{d['id']}", icon=":material/folder:", width="stretch",
@@ -1485,7 +1562,7 @@ if page == "docs" and vue_docs == "archive":
             choix = config_drive.get(str(ent).strip().upper())
             d1, d2 = st.columns([3, 1.2], vertical_alignment="center")
             d1.markdown(
-                "<p class='tuile-detail'>DOSSIER DE DESTINATION</p><p style='margin:0;font-weight:600'>📂 "
+                "<p class='tuile-detail'>Dossier de destination</p><p style='margin:0;font-weight:600'>"
                 + (html.escape(choix["nom"]) + " <span class='tuile-detail'>(ou son sous-dossier du mois)</span>" if choix
                    else "ROTTA – Comptabilité › année › mois › " + html.escape(str(ent)))
                 + "</p>", unsafe_allow_html=True)
@@ -1494,8 +1571,8 @@ if page == "docs" and vue_docs == "archive":
                 ss.pop("cache_dossiers", None)
                 fenetre_dossier(str(ent))
             mode = st.segmented_control("Comment ajouter le document ?", ["Fichier", "Scanner"], default="Fichier",
-                                        key="mode_depot", format_func=lambda m: {"Fichier": "📎 Fichier",
-                                                                                 "Scanner": "📷 Scanner"}[m]) or "Fichier"
+                                        key="mode_depot", format_func=lambda m: {"Fichier": ":material/attach_file: Fichier",
+                                                                                 "Scanner": ":material/photo_camera: Scanner"}[m]) or "Fichier"
             a_envoyer = []  # (nom d'origine, contenu)
             if mode == "Fichier":
                 fichiers = st.file_uploader("Fichiers (PDF ou photos, 20 Mo max chacun)", type=drive.EXTENSIONS,
@@ -1567,7 +1644,7 @@ if page == "docs" and vue_docs == "archive":
                                 et_p.update(coins=[list(c) for c in scan.TOUT], trouve=True, v=et_p["v"] + 1)
                                 st.rerun()
                         with e2:
-                            st.markdown("<p class='tuile-detail'>RÉSULTAT</p>", unsafe_allow_html=True)
+                            st.markdown("<p class='tuile-detail'>Résultat</p>", unsafe_allow_html=True)
                             memo = ss.setdefault("scan_memo", {})
                             cle_memo = (empreinte_p, et_p["rot"], str(et_p["coins"]), rendu)
                             if cle_memo not in memo:
@@ -1738,7 +1815,7 @@ elif page == "docs" and vue_docs == "classer":
 
     with st.container(border=True, key="dossier_vrac"):
         g, d_ = st.columns([3, 2], vertical_alignment="center")
-        g.markdown(f"<p class='tuile-detail'>DOSSIER SUR VOTRE DRIVE (PRIVÉ)</p><p style='margin:0;font-weight:600'>📂 "
+        g.markdown(f"<p class='tuile-detail'>Dossier sur votre Drive (privé)</p><p style='margin:0;font-weight:600'>"
                    f"{html.escape(drive.DOSSIER_ARCHIVES)} › {html.escape(nom)} › {drive.DOSSIER_A_CLASSER}</p>",
                    unsafe_allow_html=True)
         adresses_c = ss.setdefault("adresse_vrac", {})
@@ -1917,7 +1994,7 @@ elif page == "docs" and vue_docs == "classer":
     if msg := ss.pop("tri_ok", None):
         st.success(msg + " Les originaux partent dans la corbeille du Drive, où ils restent 30 jours.",
                    icon=":material/check_circle:")
-    carte("info", "COMMENT ÇA MARCHE", "Tout est lu dans ROTTA : rien n'est envoyé à une IA. Bulletins, DPAE et contrats vont "
+    carte("info", "Comment ça marche", "Tout est lu dans ROTTA : rien n'est envoyé à une IA. Bulletins, DPAE et contrats vont "
           "uniquement dans vos archives privées, au nom du salarié. Relisez toujours les tickets abîmés.")
 
 
@@ -1957,7 +2034,7 @@ if page == "docs" and vue_docs == "dossier":
     if relie:
         with st.container(border=True, key="dossier_isanet"):
             g, d_ = st.columns([3, 2], vertical_alignment="center")
-            g.markdown(f"<p class='tuile-detail'>DOSSIER SUR VOTRE DRIVE (PRIVÉ)</p><p style='margin:0;font-weight:600'>📂 "
+            g.markdown(f"<p class='tuile-detail'>Dossier sur votre Drive (privé)</p><p style='margin:0;font-weight:600'>"
                        f"{html.escape(drive.DOSSIER_ARCHIVES)} › {html.escape(nom)} › {drive.DOSSIER_ISANET}</p>",
                        unsafe_allow_html=True)
             adresses = ss.setdefault("adresse_isanet", {})
@@ -2217,9 +2294,9 @@ if page == "archives":
                 d["annee"], d["mois"] = drive.classement(d)
         ss.setdefault("archive_axe", "factures")  # peut aussi être choisi par un bouton de l'accueil
         axe = st.segmented_control("Partie", ["factures", "salaries", "bulletins"], key="archive_axe",
-                                   format_func={"factures": "🧾 Factures et tickets",
-                                                "salaries": "👤 Salariés · DPAE et contrats",
-                                                "bulletins": "💶 Bulletins de salaire"}.get) or "factures"
+                                   format_func={"factures": ":material/receipt_long: Factures et tickets",
+                                                "salaries": ":material/badge: Salariés · DPAE et contrats",
+                                                "bulletins": ":material/payments: Bulletins de salaire"}.get) or "factures"
 
         if axe == "factures":
             if ss["drive_config"].get(ent_a.strip().upper()):
@@ -2236,14 +2313,14 @@ if page == "archives":
                     dossier_p = html.escape(str(et["dossier"]))
                     if not et.get("nbManquants"):
                         st.markdown(
-                            f'<div class="carte-info ok"><span class="tag-carte">SAUVEGARDE ✓</span><p>Les '
+                            f'<div class="carte-info ok"><span class="tag-carte">Sauvegarde à jour</span><p>Les '
                             f'<b>{et.get("total", 0)}</b> document(s) du dossier partagé « {dossier_p} » sont tous '
                             "copiés dans vos archives. Ils restent ici même si la comptable les supprime du "
                             "dossier partagé.</p></div>", unsafe_allow_html=True)
                     else:
                         noms_m = ", ".join(html.escape(x) for x in et.get("manquants", [])[:8])
                         st.markdown(
-                            f'<div class="carte-info warning"><span class="tag-carte">À SAUVEGARDER</span><p>'
+                            f'<div class="carte-info warning"><span class="tag-carte">À sauvegarder</span><p>'
                             f'<b>{et["nbManquants"]}</b> document(s) du dossier partagé « {dossier_p} » ne sont pas '
                             f"encore dans vos archives : {noms_m}{'…' if et['nbManquants'] > 8 else ''}</p></div>",
                             unsafe_allow_html=True)
@@ -2509,8 +2586,8 @@ if page == "dossier":
     ss.setdefault("dossier_partie", "factures")  # peut aussi être choisi par un bouton de l'accueil
     partie = st.segmented_control(
         "Partie", ["factures", "tva", "ventes", "fiche", "envoi"], key="dossier_partie",
-        format_func={"factures": "🧾 Factures du mois", "tva": "💶 TVA des achats", "ventes": "📈 Ventes Isanet", "fiche": "🏢 Fiche entreprise",
-                     "envoi": "📦 Contrôle et envoi"}.get) or "factures"
+        format_func={"factures": ":material/receipt_long: Factures du mois", "tva": ":material/percent: TVA des achats", "ventes": ":material/trending_up: Ventes Isanet", "fiche": ":material/domain: Fiche entreprise",
+                     "envoi": ":material/outbox: Contrôle et envoi"}.get) or "factures"
 
     def vue_tva_achats(toutes_f: list[tuple[dict, dict]]) -> None:
         """TVA récupérable d'après les factures d'achat des Archives : calcul, lecture automatique, choix par facture."""
@@ -2687,7 +2764,7 @@ if page == "dossier":
                         ss["dossier_version"] += 1
                         ss["dossier_ok"] = "Choix enregistrés."
                         st.rerun()
-        carte("info", "ESTIMATION, PAS UNE DÉCLARATION",
+        carte("info", "Estimation, pas une déclaration",
               "Le mois est celui de la date de la facture. Pour des services, la TVA se récupère en principe quand la facture est "
               "payée. Le cabinet confirme ce qui est récupérable et pour quel mois.")
 
@@ -2803,7 +2880,7 @@ if page == "dossier":
                 corr = isa.fiches_a_corriger(fiches_e)
                 muets = [x for x in fiches_e if not any(coord_v({"Client": x["Nom"], "Id client": x["Id"]}))]
                 if muets:
-                    carte("warning", "SANS E-MAIL NI TÉLÉPHONE", f"{pluriel(len(muets), 'contact')} sur {len(fiches_e)}. "
+                    carte("warning", "Sans e-mail ni téléphone", f"{pluriel(len(muets), 'contact')} sur {len(fiches_e)}. "
                           "Impossible de les relancer depuis ces fiches : complétez-les dans Isanet.")
                 if corr:
                     with st.expander(f"Numéros à corriger dans Isanet ({len(corr)})", icon=":material/edit_note:"):
@@ -2842,7 +2919,7 @@ if page == "dossier":
             st.caption(" · ".join(infos) + " · le détail de la TVA a son onglet.")
             if an_v != "Toutes" and (ev := isa.evolution(ventes_e, an_v)):
                 diff_v = (ev[0] - ev[1]) / ev[1] * 100
-                carte("ok" if diff_v >= 0 else "warning", f"ÉVOLUTION AU {ev[2]:%d/%m}",
+                carte("ok" if diff_v >= 0 else "warning", f"Évolution au {ev[2]:%d/%m}",
                       f"{ind.fmt_eur(ev[0], 0)} HT, contre {ind.fmt_eur(ev[1], 0)} sur la même période en {an_v - 1} "
                       f"({diff_v:+.0f} %).")
             taux_v = isa.tva_par_taux(vs, ecr_v)
@@ -2877,19 +2954,19 @@ if page == "dossier":
                     f'<p><i style="background:{couleur[l["Taux"]]}"></i><b>{html.escape(l["Taux"])}</b> · {l["Part"]:.0f} % des '
                     f'ventes<br>{ind.fmt_eur(l["Base HT"] or 0, 0)} HT'
                     + (f' → <b>{ind.fmt_eur(l["TVA"], 0)}</b> de TVA' if l["TVA"] else "") + "</p>" for l in taux_v)
-                milieu = (f'<div><p class="petit">TVA ENCAISSÉE</p><p class="moyen">{ind.fmt_eur(encaissee_v, 0)}'
+                milieu = (f'<div><p class="petit">TVA encaissée</p><p class="moyen">{ind.fmt_eur(encaissee_v, 0)}'
                           '</p><p class="detail">déjà payée par les clients</p></div>') if ecr_b else ""
                 sous = ([f"sur {pluriel(connus_t, 'achat')}"] if connus_t else ["aucune TVA d'achat enregistrée"])
                 if calcul_t["confirmer"]:
                     sous.append(f"+ {ind.fmt_eur(calcul_t['confirmer'], 0)} à confirmer")
-                droite = (f'<div class="droite"><p class="petit">TVA RÉCUPÉRABLE ESTIMÉE</p><p class="moyen">'
+                droite = (f'<div class="droite"><p class="petit">TVA récupérable estimée</p><p class="moyen">'
                           f'{ind.fmt_eur(tva_ach, 0) if connus_t else "—"}</p><p class="detail">{" · ".join(sous)}</p></div>')
                 reste = (f'<p class="reste">TVA {nom_due} − TVA récupérable = <b>{ind.fmt_eur(tva_due - tva_ach, 0)}</b> '
                          'environ, à faire confirmer par le cabinet</p>') if connus_t else ""
                 st.markdown(
                     f'''<div class="affiche"><div class="ligne-haut"><span class="tag">TVA</span>
-                      <span class="quoi">{"TOUTES LES ANNÉES" if an_v == "Toutes" else an_v}</span></div>
-                      <div class="corps"><div><p class="petit">TVA FACTURÉE</p><p class="gros">{ind.fmt_eur(k_v["tva"], 0)}</p>
+                      <span class="quoi">{"Toutes les années" if an_v == "Toutes" else an_v}</span></div>
+                      <div class="corps"><div><p class="petit">TVA facturée</p><p class="gros">{ind.fmt_eur(k_v["tva"], 0)}</p>
                         <p class="detail">sur {ind.fmt_eur(k_v["ht"], 0)} HT de ventes</p></div>{milieu}{droite}</div>{reste}
                       <div class="parts">{barre}</div><div class="taux">{lignes_t}</div></div>''', unsafe_allow_html=True)
 
@@ -2924,7 +3001,7 @@ if page == "dossier":
                     st.dataframe(tab_t[["Période", *cols_t]], hide_index=True, width="stretch", column_config=EUR_V(*cols_t))
                     if connus_t:
                         st.caption(f"Différence = TVA {nom_due} − TVA récupérable estimée. Un achat est compté au mois de sa facture.")
-                carte("info", "CE N'EST PAS UNE DÉCLARATION",
+                carte("info", "Ce n'est pas une déclaration",
                       (f"{pluriel(connus_t, 'achat')} avec une TVA connue, {calcul_t['sans']} sans, et "
                        f"{euros(calcul_t['confirmer'])} de TVA à confirmer, pas encore déduits. " if connus_t else
                        "Aucune TVA d'achat n'est connue : ouvrez « TVA des achats » pour la lire dans vos factures. ")
@@ -2932,7 +3009,7 @@ if page == "dossier":
                         "confirme la règle suivie et les montants à déclarer.")
                 reduits = [l for l in taux_v if l["_taux"] and l["_taux"] < 20]
                 if reduits:
-                    carte("warning", "TAUX RÉDUIT À FAIRE CONFIRMER",
+                    carte("warning", "Taux réduit à faire confirmer",
                           " ; ".join(f"{ind.fmt_eur(l['Base HT'], 0)} HT facturés à {l['Taux']}" for l in reduits)
                           + ". Demandez au cabinet si ce taux convient bien aux travaux concernés.")
 
@@ -2955,7 +3032,7 @@ if page == "dossier":
                 for niveau, tag, t_ in pts:
                     carte(niveau, tag, t_)
                 if not pts:
-                    carte("ok", "RIEN À SIGNALER", "Aucun point particulier sur ces factures.")
+                    carte("ok", "Rien à signaler", "Aucun point particulier sur ces factures.")
             with o_v[1]:
                 vue_tva()
             with o_v[2]:
@@ -3117,30 +3194,30 @@ if page == "dossier":
 
             section(f"Contrôle · {bu.libelle(per)}")
             if not attendues:
-                carte("info", "PIÈCES ATTENDUES", "Pas encore de liste. Ajoutez-la dans la fiche entreprise quand vous la "
+                carte("info", "Pièces attendues", "Pas encore de liste. Ajoutez-la dans la fiche entreprise quand vous la "
                       "connaîtrez : l'application vous dira alors ce qui manque chaque mois.")
             elif manquantes_d:
-                carte("warning", "PIÈCES MANQUANTES", ", ".join(manquantes_d))
+                carte("warning", "Pièces manquantes", ", ".join(manquantes_d))
             else:
-                carte("ok", "PIÈCES ATTENDUES ✓", f"Les {len(attendues)} pièces attendues sont arrivées.")
+                carte("ok", "Pièces attendues : complet", f"Les {len(attendues)} pièces attendues sont arrivées.")
             if not fact:
-                carte("info", "FACTURES", "Aucune facture pour ce mois.")
+                carte("info", "Factures", "Aucune facture pour ce mois.")
             elif incompletes:
-                carte("warning", "FACTURES À COMPLÉTER",
+                carte("warning", "Factures à compléter",
                       f"{len(incompletes)} sur {len(fact)} : " + ", ".join(f["Tiers"] or f["Document"]
                                                                           for f in incompletes[:8])
                       + ("…" if len(incompletes) > 8 else ""))
             else:
-                carte("ok", "FACTURES ✓", f"{pluriel(len(fact), 'facture')} avec toutes leurs informations.")
+                carte("ok", "Factures : complet", f"{pluriel(len(fact), 'facture')} avec toutes leurs informations.")
             if doubles:
-                carte("warning", "DOUBLON POSSIBLE", ", ".join(doubles))
+                carte("warning", "Doublon possible", ", ".join(doubles))
             if manquantes_d:
                 section("Message de relance")
                 st.caption("Touchez l'icône de copie en haut à droite, puis collez-le dans un e-mail ou un SMS.")
                 st.code(dc.message_relance(nom, bu.libelle(per), manquantes_d), language=None, wrap_lines=True)
 
             if fact_isa:
-                carte("info", "VENTES ISANET", f"{pluriel(len(fact_isa), 'facture')} pour "
+                carte("info", "Ventes Isanet", f"{pluriel(len(fact_isa), 'facture')} pour "
                       f"{euros(dc.totaux(fact_isa, 'Vente')['TTC'])} TTC, dans l'Excel. Leurs PDF ne sont pas joints : "
                       "ils restent dans Isanet.")
 
@@ -3177,7 +3254,7 @@ if page == "dossier":
                 st.warning("Plus de 120 documents ce mois-ci : le dossier est trop gros pour être préparé en une fois.")
 
 if page in ("dash", "saisie", "ia"):
-    bandeau(nom, onglet, pluriel(len(table.salaries), "salarié"))
+    entete(nom, f"{onglet}, {pluriel(len(table.salaries), 'salarié')}")
     barre_contexte()
 
 # --------------------------------------------------------------------------- tableau de bord
@@ -3460,7 +3537,7 @@ if page == "cotis":
         entete("Cotisations", AUJOURDHUI)
         compte = (C.GOOGLE_INFO or {}).get("client_email", "l'adresse du compte de service")
         st.markdown(
-            '<div class="carte-info info"><span class="tag-carte">GOOGLE SHEET NON RELIÉ</span>'
+            '<div class="carte-info info"><span class="tag-carte">Google Sheet non relié</span>'
             "<p>1. Dans le Google Sheet de simulation des cotisations, appuyez sur <b>Partager</b> et ajoutez "
             f"<b>{html.escape(compte)}</b> avec le rôle <b>Éditeur</b>.<br>"
             "2. Dans les Secrets de l'application, ajoutez la ligne <b>COTISATIONS_SHEET_URL = \"…\"</b> "
@@ -3560,7 +3637,7 @@ if page == "cotis":
         if nom_pf == nom and onglet_pf == onglet and len(set(noms_vus)) < len(noms_vus):
             doubles = sorted({x["nom"] for x in sal_tab if noms_vus.count(co.norm(x["nom"])) > 1})
             texte_c += f"; en double dans le Tableau (repris une seule fois) : {html.escape(', '.join(doubles))}"
-        st.markdown(f'<div class="carte-info info"><span class="tag-carte">À VÉRIFIER PUIS ENREGISTRER</span>'
+        st.markdown(f'<div class="carte-info info"><span class="tag-carte">À vérifier puis enregistrer</span>'
                     f"<p>{texte_c}. Les changements sont listés plus bas : rien n'est écrit avant "
                     "« Enregistrer ».</p></div>", unsafe_allow_html=True)
     if msg := ss.pop("cotis_ok", None):

@@ -1,14 +1,13 @@
-# Thème inspiré de l'identité ROTTA (bleu nuit et or).
+# Thème ROTTA : fond très clair, bleu nuit et or du logo (voir DESIGN.md).
 [theme]
 base = "light"
-primaryColor = "#B8832A"
-backgroundColor = "#F5F7FB"
-secondaryBackgroundColor = "#E9EEF6"
+primaryColor = "#172A49"
+backgroundColor = "#FAF9FB"
+secondaryBackgroundColor = "#F0F0F3"
 textColor = "#172A49"
-borderColor = "#DCE3EE"
-linkColor = "#2F6FB8"
-font = "'Inter':https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap"
-headingFont = "'Montserrat':https://fonts.googleapis.com/css2?family=Montserrat:wght@600;700&display=swap"
+borderColor = "#E0DFE4"
+linkColor = "#2A5C99"
+font = "'Ubuntu':https://fonts.googleapis.com/css2?family=Ubuntu:wght@400;500;700&display=swap"
 headingFontWeights = 700
 baseRadius = "medium"
 showSidebarBorder = false
