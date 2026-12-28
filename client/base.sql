@@ -43,7 +43,7 @@ create table public.gestionnaires (
 -- Catégories que le client voit : rien n'est visible sans une ligne ici.
 create table public.partages (
   entreprise_id uuid not null references public.entreprises on delete cascade,
-  categorie text not null check (categorie in ('chiffres', 'bulletin', 'contrat', 'facture')),
+  categorie text not null check (categorie in ('chiffres', 'couts', 'bulletin', 'contrat', 'facture')),
   primary key (entreprise_id, categorie)
 );
 
@@ -84,8 +84,20 @@ create table public.chiffres_mois (
   ventes_ht numeric(12, 2),
   ventes_ttc numeric(12, 2),
   achats_ht numeric(12, 2),
-  salaires numeric(12, 2),
+  cout_salaries numeric(12, 2),  -- net versé + parts salariale et patronale des cotisations
   primary key (entreprise_id, mois)
+);
+
+-- Ce que coûte chaque salarié (tableau MSA : Net versé, PO, PP). Partagé à part des autres chiffres.
+create table public.couts_salaries (
+  entreprise_id uuid not null,
+  salarie_id uuid not null,
+  mois date not null check (extract(day from mois) = 1),
+  net_verse numeric(10, 2) not null,
+  part_ouvriere numeric(10, 2) not null,
+  part_patronale numeric(10, 2) not null,
+  primary key (salarie_id, mois),
+  foreign key (entreprise_id, salarie_id) references public.salaries (entreprise_id, id) on delete cascade
 );
 
 create table public.ventes_par_client (
@@ -160,6 +172,28 @@ create unique index une_coordonnee_en_attente on public.propositions (entreprise
 create unique index des_heures_en_attente on public.propositions (salarie_id, mois)
   where etat = 'attente' and genre = 'heures';
 
+-- ------------------------------------------------------------------ envois du client : documents et contrats à préparer
+-- Les fichiers joints vont dans l'espace privé « envois », sous « <id entreprise>/<id envoi>/<fichier> ».
+create table public.envois (
+  id uuid primary key default gen_random_uuid(),
+  entreprise_id uuid not null default prive.mon_entreprise() references public.entreprises on delete cascade,
+  auteur uuid not null default auth.uid(),
+  cree_le timestamptz not null default now(),
+  etat text not null default 'envoye' check (etat in ('envoye', 'traite', 'refuse')),
+  genre text not null check (genre in ('contrat', 'facture', 'autre')),
+  note text not null default '' check (length(note) <= 500),
+  salarie text check (length(trim(salarie)) between 1 and 120),
+  type_contrat text check (type_contrat in ('CDD', 'CDD saisonnier', 'CDI', 'Apprentissage', 'Autre')),
+  debut date,
+  fin date,
+  poste text check (length(trim(poste)) between 1 and 120),
+  lieu text check (length(trim(lieu)) between 1 and 200),
+  check (case when genre = 'contrat'
+    then num_nulls(salarie, type_contrat, debut, poste, lieu) = 0
+      and case when type_contrat = 'CDI' then fin is null else fin is not null and fin >= debut end
+    else num_nonnulls(salarie, type_contrat, debut, fin, poste, lieu) = 0 end)
+);
+
 -- ------------------------------------------------------------------ droits : tout fermer, puis rouvrir le strict nécessaire
 revoke all on all tables in schema public from public, anon, authenticated;
 grant usage on schema prive to authenticated;
@@ -168,28 +202,31 @@ grant execute on all functions in schema prive to authenticated;
 
 grant select, insert, update, delete on public.entreprises, public.fiches, public.membres, public.partages,
   public.salaries, public.heures, public.documents, public.chiffres_mois, public.ventes_par_client,
-  public.factures_a_encaisser, public.devis_en_attente to authenticated;  -- limité par les règles ci-dessous
+  public.factures_a_encaisser, public.devis_en_attente, public.couts_salaries to authenticated;  -- limité par les règles ci-dessous
 grant select, delete on public.propositions to authenticated;
 grant insert (genre, champ, valeur, salarie_id, mois, jours, heures_jour) on public.propositions to authenticated;
 grant update (etat, decide_le) on public.propositions to authenticated;
+grant select on public.envois to authenticated;
+grant insert (genre, note, salarie, type_contrat, debut, fin, poste, lieu) on public.envois to authenticated;
+grant update (etat) on public.envois to authenticated;
 
 do $$
 declare t text;
 begin
   foreach t in array array['entreprises', 'fiches', 'membres', 'gestionnaires', 'partages', 'salaries', 'heures',
                            'documents', 'propositions', 'chiffres_mois', 'ventes_par_client', 'factures_a_encaisser',
-                           'devis_en_attente'] loop
+                           'devis_en_attente', 'couts_salaries', 'envois'] loop
     execute format('alter table public.%I enable row level security', t);
   end loop;
   -- le gestionnaire peut tout, sauf nommer d'autres gestionnaires
   foreach t in array array['entreprises', 'fiches', 'membres', 'partages', 'salaries', 'heures', 'documents',
                            'propositions', 'chiffres_mois', 'ventes_par_client', 'factures_a_encaisser',
-                           'devis_en_attente'] loop
+                           'devis_en_attente', 'couts_salaries', 'envois'] loop
     execute format('create policy gestionnaire on public.%I to authenticated
                     using ((select prive.est_gestionnaire())) with check ((select prive.est_gestionnaire()))', t);
   end loop;
   -- le client lit son entreprise
-  foreach t in array array['fiches', 'partages', 'salaries', 'heures', 'propositions'] loop
+  foreach t in array array['fiches', 'partages', 'salaries', 'heures', 'propositions', 'envois'] loop
     execute format('create policy client_lit on public.%I for select to authenticated
                     using (entreprise_id = (select prive.mon_entreprise()))', t);
   end loop;
@@ -201,6 +238,14 @@ begin
                                        where p.entreprise_id = %I.entreprise_id and p.categorie = ''chiffres''))', t, t);
   end loop;
 end $$;
+
+create policy client_lit on public.couts_salaries for select to authenticated
+  using (entreprise_id = (select prive.mon_entreprise())
+         and exists (select 1 from public.partages p
+                     where p.entreprise_id = couts_salaries.entreprise_id and p.categorie = 'couts'));
+
+create policy client_envoie on public.envois for insert to authenticated
+  with check (entreprise_id = (select prive.mon_entreprise()) and auteur = (select auth.uid()) and etat = 'envoye');
 
 create policy client_lit on public.entreprises for select to authenticated
   using (id = (select prive.mon_entreprise()));
@@ -246,15 +291,27 @@ end $$;
 revoke all on function public.decider(uuid, boolean) from public, anon;
 grant execute on function public.decider(uuid, boolean) to authenticated;
 
--- ------------------------------------------------------------------ fichiers (espace privé « documents »)
+-- ------------------------------------------------------------------ fichiers (espaces privés « documents » et « envois »)
 insert into storage.buckets (id, name, public) values ('documents', 'documents', false);
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types) values ('envois', 'envois', false,
+  20971520, array['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif']);
 
 create policy rotta_gestionnaire on storage.objects to authenticated
-  using (bucket_id = 'documents' and (select prive.est_gestionnaire()))
-  with check (bucket_id = 'documents' and (select prive.est_gestionnaire()));
+  using (bucket_id in ('documents', 'envois') and (select prive.est_gestionnaire()))
+  with check (bucket_id in ('documents', 'envois') and (select prive.est_gestionnaire()));
 
 -- Un fichier s'ouvre seulement si sa ligne dans « documents » est visible par ce client.
 create policy rotta_client_lit on storage.objects for select to authenticated
   using (bucket_id = 'documents' and exists (select 1 from public.documents d where d.chemin = objects.name));
+
+-- Le client joint des fichiers à un envoi de son entreprise encore ouvert, et les relit. Ni remplacement ni suppression.
+create policy rotta_client_lit_envois on storage.objects for select to authenticated
+  using (bucket_id = 'envois' and split_part(name, '/', 1) = (select prive.mon_entreprise())::text);
+
+create policy rotta_client_joint on storage.objects for insert to authenticated
+  with check (bucket_id = 'envois' and split_part(name, '/', 1) = (select prive.mon_entreprise())::text
+              and split_part(name, '/', 3) <> ''
+              and exists (select 1 from public.envois e where e.id::text = split_part(objects.name, '/', 2)
+                          and e.entreprise_id = (select prive.mon_entreprise()) and e.etat = 'envoye'));
 
 commit;

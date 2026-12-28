@@ -10,9 +10,10 @@ Règles tenues par la base elle-même :
 
 - un compte client = une entreprise ; il ne lit que ses lignes et ses fichiers ;
 - rien n'est lisible sans la deuxième étape de connexion (code à 6 chiffres d'une app, niveau `aal2` de Supabase) ;
-- les chiffres (ventes, achats, salaires, factures à encaisser, devis) et chaque type de document restent cachés tant
+- les chiffres (ventes, achats, coût des salariés, factures à encaisser, devis) et chaque type de document restent cachés tant
   que le gestionnaire ne les partage pas ;
 - le client n'écrit que des propositions (coordonnées, heures, nouveau salarié), validées par le gestionnaire ;
+- il envoie des documents (PDF ou photo, 20 Mo au plus) et des contrats à préparer ; un autre client ne les voit pas ;
 - un accès suspendu ne voit plus rien. Un lien de téléchargement déjà créé reste valable jusqu'à son expiration :
   l'application devra créer des liens très courts.
 
