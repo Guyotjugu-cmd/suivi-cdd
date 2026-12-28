@@ -79,6 +79,11 @@ def a_faire(mois: str, tableaux: list[Table], precedents: list[Table] = (), peri
             ajouter(A_CORRIGER, f"{t.nom} · EXPORTS ISANET À IMPORTER", f"{_pluriel(len(neufs), 'fichier')} dans le dossier "
                     f"Isanet du Drive : {_liste([d.get('nom', '') for d in neufs], 3)}.", "Importer", "docs", entreprise=t.nom,
                     choix_vue_docs="dossier")
+        attente = [d for d in fichiers if d.get("axe") == "a_classer" and d.get("id")]
+        if attente:
+            ajouter(A_CORRIGER, f"{t.nom} · DOCUMENTS À CLASSER", f"{_pluriel(len(attente), 'document')} dans le dossier "
+                    f"« À classer » du Drive : {_liste([d.get('nom', '') for d in attente], 3)}.", "Classer", "docs",
+                    entreprise=t.nom, choix_vue_docs="classer")
         salaries = [d for d in fichiers if d.get("axe") == "salaries"]
 
         def genre(d):

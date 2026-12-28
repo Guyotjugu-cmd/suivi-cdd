@@ -117,6 +117,17 @@ DOSSIER_ARCHIVES = "ROTTA – Archives"  # même nom que dans Code.gs
 DOSSIER_ISANET = "Isanet"  # Entreprise / Isanet : exports et factures d'Isanet, hors du classement par mois
 
 
+DOSSIER_A_CLASSER = "À classer"  # Entreprise / À classer : déposé à la main, l'agent propose où le ranger
+
+
+def _nom_simple(nom: str) -> str:
+    t = unicodedata.normalize("NFD", str(nom or "")).casefold()
+    return " ".join("".join(c for c in t if unicodedata.category(c) != "Mn").split())
+
+
+_AXES_A_PART = {_nom_simple(DOSSIER_ISANET): "isanet", _nom_simple(DOSSIER_A_CLASSER): "a_classer"}
+
+
 def verifier_isanet(nom: str, contenu: bytes) -> tuple[str, str]:
     """(type MIME, extension) d'un fichier venu d'Isanet : Excel, CSV ou PDF ; sinon ErreurDrive."""
     if not contenu:
@@ -146,8 +157,17 @@ def deposer_isanet(url: str, jeton: str, entreprise: str, nom: str, contenu: byt
 
 def dossier_isanet(url: str, jeton: str, entreprise: str) -> str:
     """Adresse du dossier Isanet de l'entreprise sur le Drive ; il est créé s'il n'existe pas."""
+    return _dossier_prive(url, jeton, entreprise, DOSSIER_ISANET)
+
+
+def dossier_a_classer(url: str, jeton: str, entreprise: str) -> str:
+    """Adresse du dossier « À classer » de l'entreprise (privé) ; il est créé s'il n'existe pas."""
+    return _dossier_prive(url, jeton, entreprise, DOSSIER_A_CLASSER)
+
+
+def _dossier_prive(url: str, jeton: str, entreprise: str, dossier: str) -> str:
     parent = ""
-    for nom in (DOSSIER_ARCHIVES, propre(canonique(entreprise), 40), DOSSIER_ISANET):
+    for nom in (DOSSIER_ARCHIVES, propre(canonique(entreprise), 40), dossier):
         parent = creer_dossier(url, jeton, parent, nom).get("id", "")
         _id_valide(parent)
     return f"https://drive.google.com/drive/folders/{parent}"
@@ -191,6 +211,33 @@ def deposer_bulletin(url: str, jeton: str, entreprise: str, salarie: str, annee:
                                "donnees": base64.b64encode(contenu).decode(), "empreinte": empreinte(contenu),
                                "description": f"{TYPE_BULLETIN} · {entreprise} · {salarie} · {annee}-{mois:02d}"},
                   120)
+
+
+def classer(url: str, jeton: str, doc: dict, entreprise: str, type_doc: str, nom: str, jour: date,
+            ttc: float | None = None, type_salarie: str = "") -> dict:
+    """Range un document du dossier « À classer » : bon nom, bon dossier, puis l'original part à la corbeille du Drive
+    (30 jours). L'original n'est retiré que si la copie est bien arrivée. `type_salarie` : « bulletin » ou « autre » pour
+    un document de salarié (archives privées uniquement), vide pour une facture ou un ticket."""
+    _, _, contenu = lire(url, jeton, doc["id"])
+    mime = verifier(doc.get("nom", "document"), contenu)
+    try:
+        if type_salarie == "bulletin":
+            if mime != "application/pdf":  # photo d'un bulletin
+                import scan
+                contenu = scan.en_pdf([scan.ouvrir(contenu)])
+            rep = deposer_bulletin(url, jeton, entreprise, nom, jour.year, jour.month, contenu)
+        elif type_salarie:
+            rep = deposer_salarie(url, jeton, entreprise, nom, type_doc, jour, mime, contenu)
+        else:
+            rep = deposer(url, jeton, chemin(jour, entreprise), nom_fichier(jour, nom, ttc, mime, type_doc), mime, contenu,
+                          description=f"{type_doc} · {canonique(entreprise)} · {nom}", entreprise=entreprise, jour=jour)
+    except DoublonDrive as err:  # le même fichier est déjà rangé : on enlève seulement l'original
+        rep = {"nom": err.nom, "url": err.url, "doublon": True}
+    try:
+        supprimer(url, jeton, doc["id"])
+    except ErreurDrive as err:
+        raise ErreurDrive(f"rangé, mais l'original est resté dans « {DOSSIER_A_CLASSER} » ({err})") from err
+    return rep
 
 
 def verifier(nom: str, contenu: bytes) -> str:
@@ -331,7 +378,7 @@ def entreprises_archivees(url: str, jeton: str) -> list[str]:
 
 def archives(url: str, jeton: str, entreprise: str) -> dict:
     """Archives d'une entreprise : {"fichiers": [id, nom, url, date, taille, type, description, axe
-    ("factures", "salaries" ou "isanet"), annee, mois, salarie], "salaries": [noms des dossiers salariés]}."""
+    ("factures", "salaries", "isanet" ou "a_classer"), annee, mois, salarie], "salaries": [noms des dossiers salariés]}."""
     noms = variantes(entreprise)
     if len(noms) == 1:
         reps = [_appel(url, jeton, {"action": "archives", "entreprise": noms[0]}, 120)]
@@ -343,8 +390,9 @@ def archives(url: str, jeton: str, entreprise: str) -> dict:
         for f in rep.get("fichiers", []):
             if f.get("id") not in vus:
                 vus.add(f.get("id"))
-                if f.get("axe", "factures") == "factures" and str(f.get("annee", "")).casefold() == DOSSIER_ISANET.casefold():
-                    f = {**f, "axe": "isanet", "annee": "", "mois": ""}  # ce ne sont pas des factures d'achat
+                a_part = _AXES_A_PART.get(_nom_simple(f.get("annee", "")))
+                if f.get("axe", "factures") == "factures" and a_part:  # pas des factures d'achat classées
+                    f = {**f, "axe": a_part, "annee": "", "mois": ""}
                 fichiers.append(f)
         for s_ in rep.get("salaries", []):
             if s_.upper() not in {x.upper() for x in salaries}:

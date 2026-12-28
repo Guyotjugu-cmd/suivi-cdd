@@ -132,9 +132,25 @@ def _images(contenu: bytes) -> list[Image.Image]:
 def lire(contenu: bytes, ttc: float | None = None) -> dict:
     """{HT, TVA, TTC, etat, detail, nature} d'un document. `ttc` : montant déjà connu (nom du fichier), pour contrôler.
     `nature` : « Carburant » si le document le dit, car sa TVA suit des règles particulières."""
+    return lire_texte(contenu, ttc)[0]
+
+
+def lire_texte(contenu: bytes, ttc: float | None = None) -> tuple[dict, str]:
+    """(résultat de `lire`, texte du document). Le texte est celui de la lecture qui a trouvé le plus de mots utiles."""
     textes: list[str] = []
     r = _lire(contenu, ttc, textes)
-    return {**r, "nature": "Carburant" if _CARBURANT.search(_simple(" ".join(textes))) else ""}
+    nature = "Carburant" if _CARBURANT.search(_simple(" ".join(textes))) else ""
+    return {**r, "nature": nature}, max(textes, key=lambda t: len(_MOTS.findall(_simple(t))), default="")
+
+
+def texte_pdf(contenu: bytes) -> str:
+    """Texte d'un PDF ('' si c'est une photo, un scan ou un PDF abîmé)."""
+    if contenu[:5] != b"%PDF-":
+        return ""
+    try:
+        return _texte_en_lignes(contenu)
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _lire(contenu: bytes, ttc: float | None, textes: list[str]) -> dict:

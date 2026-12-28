@@ -47,6 +47,7 @@ import indicateurs as ind
 import logos
 import coins as coins_ui
 import bulletins as bu
+import tri
 import cotisations as co
 import dossier as dc
 import isanet as isa
@@ -742,15 +743,16 @@ def _executer(tache: str, libelle: str, travail, apres=None) -> None:
 
 
 def lancer(libelle: str, travail, apres=None, provisoire: tuple[str, dict] | None = None,
-           texte_ok: str = "") -> str:
-    """Démarre un travail Drive en arrière-plan et rend la main tout de suite."""
+           texte_ok: str = "", maj_dossier: bool = False) -> str:
+    """Démarre un travail Drive en arrière-plan et rend la main tout de suite. `maj_dossier` : le travail écrit aussi
+    des montants dans le Google Sheet, à relire ensuite."""
     m = _memoire_drive()
     tache = hashlib.sha256(f"{time.time()}|{libelle}|{id(travail)}".encode()).hexdigest()[:16]
     with m["verrou"]:
         for k in [k for k, t in m["taches"].items() if t.get("fin") and time.time() - t["fin"] > 3600]:
             m["taches"].pop(k, None)
         m["taches"][tache] = {"libelle": libelle, "etat": "en_cours", "message": "", "fin": None,
-                              "texte_ok": texte_ok}
+                              "texte_ok": texte_ok, "maj_dossier": maj_dossier}
         if provisoire:
             ent_p, doc_p = provisoire
             m["provisoires"][tache] = (_cle_drive("docs", ent_p)[1],
@@ -857,6 +859,8 @@ def suivi_taches() -> None:
                 st.toast(x.get("texte_ok") or f"Envoyé : {x['message'] or x['libelle']}", icon=":material/check_circle:")
             else:
                 st.session_state.setdefault("erreurs_taches", []).append(x["message"])
+        if any(x.get("maj_dossier") for _, x in finies):
+            st.session_state["dossier_version"] = st.session_state.get("dossier_version", 0) + 1
         if finies and not attente:
             st.rerun()  # toute la page se met à jour (listes, compteurs) et le suivi s'arrête
 
@@ -1166,6 +1170,7 @@ def fenetre_suppression(doc: dict) -> None:
     st.caption("Dossier : " + (doc.get("dossier") or (f"Archives / Salariés / {doc.get('salarie', '')}"
                                                        if doc.get("axe") == "salaries"
                                                        else "Archives / Isanet" if doc.get("axe") == "isanet"
+                                                       else "Archives / À classer" if doc.get("axe") == "a_classer"
                                                        else f"Archives / {doc.get('annee', '')} / {doc.get('mois', '')}")))
     if doc.get("axe") == "salaries":
         st.write("Ce document du salarié part dans la **corbeille** de votre Google Drive : "
@@ -1347,10 +1352,13 @@ if page == "docs":
     barre_contexte()
     ss.setdefault("choix_vue_docs", "archive")  # peut aussi être choisi par un bouton d'une autre page
     vue_docs = st.segmented_control(
-        "Où va le document ?", ["archive", "dossier"], key="choix_vue_docs", required=True, width="stretch",
+        "Où va le document ?", ["archive", "classer", "dossier"], key="choix_vue_docs", required=True, width="stretch",
         label_visibility="collapsed",
-        format_func={"archive": "🗄️ Document archive", "dossier": "📒 Document dossier"}.get) or "archive"
-    st.caption("Factures d'achat, tickets et notes de frais : envoyés sur le Drive et classés dans les Archives."
+        format_func={"archive": "🗄️ Document archive", "classer": "📥 À classer",
+                     "dossier": "📒 Document dossier"}.get) or "archive"
+    st.caption(f"Déposez vos documents en vrac dans le dossier « {drive.DOSSIER_A_CLASSER} » : ROTTA les lit et vous propose où "
+               "les ranger." if vue_docs == "classer" else
+               "Factures d'achat, tickets et notes de frais : envoyés sur le Drive et classés dans les Archives."
                if vue_docs == "archive" else
                f"Fichiers d'Isanet pour {nom} : ventes, devis, contacts et factures PDF. Ils alimentent le Dossier comptable.")
 
@@ -1623,13 +1631,283 @@ if page == "docs" and vue_docs == "archive":
                 or ss.pop("relire_docs", False):
             try:
                 ss["derniers_docs"] = [d for d in drive.lister(C.DRIVE_URL, C.DRIVE_JETON, 40)
-                                       if not str(d.get("dossier", "")).endswith("/ " + drive.DOSSIER_ISANET)][:20]
+                                       if not str(d.get("dossier", "")).endswith(
+                                           ("/ " + drive.DOSSIER_ISANET, "/ " + drive.DOSSIER_A_CLASSER))][:20]
             except drive.ErreurDrive as err:
                 st.error(str(err))
         if ss.get("derniers_docs") == []:
             st.caption("Aucun document trouvé dans les dossiers de l'application.")
         for i, d in enumerate(ss.get("derniers_docs") or []):
             carte_document(d, f"d{i}", d.get("dossier", "") or "DRIVE")
+
+
+# --------------------------------------------------------------------------- agent « À classer »
+class LotMontants:
+    """Montants des documents rangés ensemble : écrits en une seule fois dans le Google Sheet par le dernier terminé."""
+
+    def __init__(self, nombre: int, registre_l: dc.Registre):
+        self.reste, self.registre, self.lignes, self.verrou = nombre, registre_l, [], threading.Lock()
+
+    def fini(self, ligne: dict | None) -> None:
+        with self.verrou:
+            self.reste -= 1
+            if ligne:
+                self.lignes.append(ligne)
+            if self.reste or not self.lignes:
+                return
+            try:
+                self.registre.enregistrer_factures(self.lignes)
+            except Exception as err:  # noqa: BLE001 - les documents, eux, sont bien rangés
+                raise drive.ErreurDrive("les documents sont rangés, mais la TVA n'a pas pu être enregistrée. Relisez-la dans "
+                                        "Dossier comptable › TVA des achats.") from err
+
+
+def classer_vite(doc: dict, ent: str, type_doc: str, qui: str, jour: date, montants_f: dict | None, notes: str,
+                 lot: LotMontants) -> None:
+    """Range un document en arrière-plan ; il quitte tout de suite la liste « À classer »."""
+    m = _memoire_drive()
+    id_d, prive = doc["id"], type_doc in tri.TYPES_SALARIE
+    genre_s = "" if not prive else "bulletin" if type_doc == bu.TYPE else "autre"
+    ttc = (montants_f or {}).get("TTC")
+    ext = doc.get("nom", "").rpartition(".")[2][:5]
+    if genre_s == "bulletin":
+        nom_f = drive.nom_bulletin(qui, jour.year, jour.month)
+        description = f"{type_doc} · {ent} · {qui} · {jour.year}-{jour.month:02d}"
+    elif prive:
+        nom_f = drive.nom_salarie(type_doc, qui, jour, "application/pdf")
+        description = f"{type_doc} · {ent} · {qui}"
+    else:
+        nom_f = drive.nom_fichier(jour, qui, ttc, "application/pdf", type_doc)
+        description = f"{type_doc} · {ent} · {qui}"
+    if genre_s != "bulletin" and ext.isalnum():
+        nom_f = nom_f[:-3] + ext.lower()
+    doc_f = {"nom": nom_f, "type": doc.get("type", ""), "taille": doc.get("taille", 0), "description": description,
+             **({"axe": "salaries", "salarie": drive.propre(qui, 60)} if prive else
+                {"axe": "factures", "annee": str(jour.year), "mois": f"{jour.month:02d} - {drive.MOIS[jour.month - 1]}"})}
+    with m["verrou"]:
+        m["surcharges"][id_d] = None
+
+    def travail():
+        try:
+            rep = drive.classer(C.DRIVE_URL, C.DRIVE_JETON, doc, ent, type_doc, qui, jour, ttc, genre_s)
+        except Exception as err:
+            try:
+                lot.fini(None)  # les autres documents du lot ne doivent pas attendre celui-ci
+            except drive.ErreurDrive as err_m:
+                raise drive.ErreurDrive(f"{err} De plus, {err_m}") from err
+            raise
+        lot.fini(dc.ligne_a_enregistrer(ent, {
+            "Id": rep["archiveId"], "Document": rep.get("nom") or nom_f, "Sens": "Achat", "Tiers": qui, "N° facture": "",
+            "Date": jour, "Payée": None, "Notes": notes, "TVA récupérable": "", **montants_f})
+            if montants_f and rep.get("archiveId") else None)
+        return rep
+
+    ajouter = doc_depose(ent, doc_f)
+
+    def apres(rep):
+        m["surcharges"].pop(id_d, None)
+        if rep is not None:
+            _modifier_docs(lambda e, fs: [f for f in fs if f.get("id") != id_d])
+            ajouter(rep)
+
+    lancer(doc.get("nom", ""), travail, apres, provisoire=(ent, doc_f), texte_ok=f"Rangé : {nom_f}", maj_dossier=True)
+
+
+if page == "docs" and vue_docs == "classer" and not (C.DRIVE_URL and C.DRIVE_JETON):
+    drive_non_relie()
+elif page == "docs" and vue_docs == "classer":
+    docs_c: dict = {}
+    try:
+        with st.spinner("Lecture du dossier « À classer »…"):
+            docs_c = lu_vite("docs", nom)
+    except drive.ErreurDrive as err:
+        st.error(str(err))
+    vrac = [d for d in docs_c.get("fichiers", []) if d.get("axe") == "a_classer" and d.get("id")]
+    lus_c = ss.setdefault("tri_lu", {})  # identifiant -> proposition de l'agent
+
+    with st.container(border=True, key="dossier_vrac"):
+        g, d_ = st.columns([3, 2], vertical_alignment="center")
+        g.markdown(f"<p class='tuile-detail'>DOSSIER SUR VOTRE DRIVE (PRIVÉ)</p><p style='margin:0;font-weight:600'>📂 "
+                   f"{html.escape(drive.DOSSIER_ARCHIVES)} › {html.escape(nom)} › {drive.DOSSIER_A_CLASSER}</p>",
+                   unsafe_allow_html=True)
+        adresses_c = ss.setdefault("adresse_vrac", {})
+        zone_c = d_.empty()
+        if nom not in adresses_c and zone_c.button("Ouvrir le dossier" if vrac else "Créer le dossier", width="stretch",
+                                                   icon=":material/create_new_folder:", key="tri_dossier",
+                                                   type="secondary" if vrac else "primary"):
+            try:
+                with st.spinner("Préparation du dossier…"):
+                    adresses_c[nom] = drive.dossier_a_classer(C.DRIVE_URL, C.DRIVE_JETON, nom)
+            except drive.ErreurDrive as err:
+                st.error(str(err))
+        if nom in adresses_c:
+            zone_c.link_button("Voir sur Google Drive", adresses_c[nom], icon=":material/open_in_new:", width="stretch")
+        a_lire_c = [d for d in vrac if d["id"] not in lus_c]
+        lot_c = a_lire_c[:8]
+        b1, b2 = st.columns([3, 2])
+        lire_c = b1.button((f"Lire {pluriel(len(lot_c), 'document')}"
+                            + (f" sur {len(a_lire_c)}" if len(a_lire_c) > len(lot_c) else "")) if lot_c else
+                           "Tout est lu" if vrac else "Aucun document à classer", type="primary" if lot_c else "secondary",
+                           icon=":material/document_scanner:", width="stretch", disabled=not lot_c, key="tri_lire")
+        if b2.button("Actualiser", icon=":material/refresh:", width="stretch", key="tri_actu",
+                     help="Après avoir ajouté des documents dans le dossier."):
+            oublier_drive()
+            try:
+                with st.spinner("Lecture du Drive…"):
+                    lu("docs", nom)
+            except drive.ErreurDrive as err:
+                st.error(str(err))
+            else:
+                st.rerun()
+        with st.expander("Comment y mettre mes fichiers depuis l'iPhone ou l'iPad ?", icon=":material/help:"):
+            st.markdown("1. Dans l'app **Fichiers**, touchez **…** puis **Sélectionner**, et choisissez vos documents.\n"
+                        "2. Touchez **Partager**, puis **Drive**.\n"
+                        f"3. Choisissez le dossier **{drive.DOSSIER_ARCHIVES} › {nom} › {drive.DOSSIER_A_CLASSER}**, puis "
+                        "**Importer**.\n4. Revenez ici et touchez **Actualiser**.")
+
+    ents_c = list(dict.fromkeys([t.nom for t in tables.values()] + [nom]))
+
+    def salaries_de(ent_: str) -> list[str]:
+        """Salariés connus de l'entreprise : tous les mois du tableau, puis les dossiers des archives."""
+        noms_: dict[str, str] = {}
+        for t in tables.values():
+            if C.meme_entreprise(t.nom, ent_):
+                for n_ in t.salaries[C.COL_NOM]:
+                    noms_.setdefault(sheets.norm(n_), " ".join(str(n_).split()))
+        for n_ in (deja_lu("docs", ent_) or {}).get("salaries", []):
+            noms_.setdefault(sheets.norm(n_), n_)
+        return [n_ for k, n_ in noms_.items() if k]
+
+    saisies_c: dict = {}
+    try:
+        saisies_c = get_dossier(classeur, ss.setdefault("dossier_version", 0))[1]
+    except Exception:  # noqa: BLE001 - seulement utile pour reconnaître les fournisseurs
+        pass
+    classes_c = [dc.facture(d, saisies_c.get(d["id"])) for d in docs_c.get("fichiers", [])
+                 if d.get("id") and d.get("axe", "factures") == "factures"]
+
+    if lire_c and lot_c:
+        connus_c = {}
+        for x in [f["Tiers"] for f in classes_c] + [dc.texte(s_.get("Tiers")) for s_ in saisies_c.values()]:
+            if dc.cle(x):
+                connus_c.setdefault(dc.cle(x), x)
+        nous_c = [v for e in ents_c for v in C.variantes(e)] + ["ROTTA"]
+        sal_c, connus_l = salaries_de(nom), list(connus_c.values())
+        barre = st.progress(0.0, "Lecture en cours…")
+
+        def lire_doc(d):
+            try:
+                contenu = drive.lire(C.DRIVE_URL, C.DRIVE_JETON, d["id"])[2]
+                drive.verifier(d["nom"], contenu)
+            except drive.ErreurDrive as err:
+                return {**tri._vide(d["nom"], str(err)), "refus": True}
+            return tri.analyser(d["nom"], contenu, sal_c, connus_l, nous_c, drive.montant_du_nom(d["nom"]))
+        with ThreadPoolExecutor(2) as pool:
+            futurs = {pool.submit(lire_doc, d): d for d in lot_c}
+            for n_, fut in enumerate(as_completed(futurs), start=1):
+                d = futurs[fut]
+                try:
+                    lus_c[d["id"]] = fut.result()
+                except Exception:  # noqa: BLE001 - un document illisible n'arrête pas les autres
+                    lus_c[d["id"]] = tri._vide(d["nom"], "Document illisible.")
+                barre.progress(n_ / len(lot_c), f"{n_} sur {len(lot_c)}")
+        st.rerun()
+
+    prop = [(d, lus_c[d["id"]]) for d in vrac if d["id"] in lus_c]
+    if prop:
+        deja_c = {(dc.cle(f["Tiers"]), f["Date"], f["TTC"]) for f in classes_c if f["TTC"]}
+
+        def doublon(r_) -> bool:
+            return bool(r_["TTC"]) and (dc.cle(r_["nom"]), r_["date"], r_["TTC"]) in deja_c
+        prop.sort(key=lambda x: ([tri.PRET, tri.A_VERIFIER, tri.A_COMPLETER].index(x[1]["etat"]), x[0]["nom"].casefold()))
+        section("Propositions de l'agent")
+        nb_c = {e: sum(1 for _, r_ in prop if r_["etat"] == e) for e in (tri.PRET, tri.A_VERIFIER, tri.A_COMPLETER)}
+        st.markdown(f"**{pluriel(len(prop), 'document')}** · " + " · ".join(f"{n_} {e}" for e, n_ in nb_c.items() if n_))
+        st.caption("Rien n'est rangé sans votre accord. Vérifiez chaque ligne, corrigez si besoin (deux touchers sur la case), "
+                   "puis cochez « Ranger ».")
+        tab_p = pd.DataFrame([{
+            "Ranger": r_["etat"] == tri.PRET and not doublon(r_), "Voir": d.get("url") or None,
+            "Type": r_["type"], "Nom": r_["nom"], "Date": r_["date"],
+            "TTC": r_["TTC"], "TVA": r_["TVA"], "HT": r_["HT"], "État": r_["etat"],
+            "À savoir": ("Déjà rangé ? Même nom, même date, même montant. " if doublon(r_) else "") + r_["detail"],
+            "Fichier": d["nom"], "Entreprise": nom} for d, r_ in prop])
+        tab_p["Date"] = pd.to_datetime(tab_p["Date"])
+        for m_ in dc.MONTANTS:
+            tab_p[m_] = pd.to_numeric(tab_p[m_], errors="coerce").astype(float)
+        ed_p = st.data_editor(
+            tab_p, hide_index=True, num_rows="fixed", width="stretch", disabled=["État", "Voir", "À savoir", "Fichier"],
+            key=f"tri_tab_{ss.setdefault('tri_n', 0)}_" + hashlib.sha1("|".join(d["id"] for d, _ in prop).encode()).hexdigest()[:12],
+            column_config={
+                "Ranger": st.column_config.CheckboxColumn("Ranger", width=95),
+                "Type": st.column_config.SelectboxColumn("Type", options=tri.TYPES, required=True),
+                "Nom": st.column_config.TextColumn("Fournisseur ou salarié", max_chars=60),
+                "Date": st.column_config.DateColumn("Date", format="DD/MM/YYYY"),
+                **{m_: st.column_config.NumberColumn(m_, format="%.2f €", min_value=0.0) for m_ in dc.MONTANTS},
+                "Voir": st.column_config.LinkColumn("Voir", display_text="Ouvrir", width="small"),
+                "Entreprise": st.column_config.SelectboxColumn("Entreprise", options=ents_c, required=True)})
+        pretes, soucis = [], []
+        for i, (d, r_) in enumerate(prop):
+            l = ed_p.iloc[i]
+            if not bool(l["Ranger"]):
+                continue
+            qui, jour_c, ent_c = dc.texte(l["Nom"]), dc.en_date(l["Date"]), C.canonique(dc.texte(l["Entreprise"]) or nom)
+            type_c = dc.texte(l["Type"])
+            if r_.get("refus"):
+                soucis.append(f"{d['nom']} : ce type de fichier ne peut pas être rangé ici (PDF ou photo seulement).")
+                continue
+            if not qui or not jour_c:
+                soucis.append(f"{d['nom']} : écrivez " + " et ".join(
+                    ([] if qui else ["le nom"]) + ([] if jour_c else ["la date"])) + ".")
+                continue
+            if type_c in tri.TYPES_SALARIE:
+                exact = next((n_ for n_ in salaries_de(ent_c) if sheets.norm(n_) == sheets.norm(qui)), None)
+                if not exact:
+                    soucis.append(f"{d['nom']} : « {qui} » n'est pas un salarié connu de {ent_c}. Écrivez son nom comme dans "
+                                  "le tableau.")
+                    continue
+                pretes.append((d, ent_c, type_c, exact, jour_c, None, ""))
+                continue
+            f = dc.completer({m_: dc.nombre(l[m_]) for m_ in dc.MONTANTS})
+            if dc.ecart(f):
+                juste = lec.corriger(*(f[m_] for m_ in dc.MONTANTS))
+                soucis.append(f"{d['nom']} : HT {euros(f['HT'])} + TVA {euros(f['TVA'])} ne donne pas {euros(f['TTC'])}."
+                              + (f" Avec un taux de {juste[3]:g} %, ce serait HT {euros(juste[0])}, TVA {euros(juste[1])}, TTC "
+                                 f"{euros(juste[2])}." if juste else " Vérifiez, ou effacez la TVA et le HT."))
+                continue
+            if r_["sans_tva"] and f["TVA"] is None:
+                f.update(TVA=0.0, HT=f["TTC"])
+            montants_c = {m_: f[m_] for m_ in dc.MONTANTS} if f["TVA"] is not None else \
+                {"HT": None, "TVA": None, "TTC": f["TTC"]} if f["TTC"] is not None else None
+            pretes.append((d, ent_c, type_c, qui, jour_c, montants_c, r_["nature"]))
+        for x in soucis:
+            st.warning(x, icon=":material/edit:")
+        partages = {}
+        for _, e_, t_, *_ in pretes:
+            choix_e = (deja_lu("config") or {}).get(e_.upper())
+            if t_ not in tri.TYPES_SALARIE and choix_e:
+                partages[e_] = choix_e["nom"]
+        for e_, dos_ in partages.items():
+            st.caption(f"📂 Comme d'habitude, les factures et tickets de {e_} vont aussi dans le dossier « {dos_} ». Les documents "
+                       "de salariés restent dans vos archives privées.")
+        b1, b2 = st.columns([3, 2])
+        if b1.button(f"Ranger {pluriel(len(pretes), 'document')}", type="primary", icon=":material/auto_awesome_motion:",
+                     width="stretch", disabled=not pretes, key="tri_ranger"):
+            lot_m = LotMontants(len(pretes), dc.Registre(classeur.tableur))
+            for d, *reste_c in pretes:
+                classer_vite(d, *reste_c, lot_m)
+                lus_c.pop(d["id"], None)
+            ss["tri_ok"] = f"{pluriel(len(pretes), 'document')} en cours de rangement : vous pouvez continuer."
+            st.rerun()
+        if b2.button("Relire ces documents", icon=":material/refresh:", width="stretch", key="tri_relire"):
+            for d, _ in prop:
+                lus_c.pop(d["id"], None)
+            ss["tri_n"] += 1
+            st.rerun()
+    if msg := ss.pop("tri_ok", None):
+        st.success(msg + " Les originaux partent dans la corbeille du Drive, où ils restent 30 jours.",
+                   icon=":material/check_circle:")
+    carte("info", "COMMENT ÇA MARCHE", "Tout est lu dans ROTTA : rien n'est envoyé à une IA. Bulletins, DPAE et contrats vont "
+          "uniquement dans vos archives privées, au nom du salarié. Relisez toujours les tickets abîmés.")
 
 
 # --------------------------------------------------------------------------- documents du dossier (Isanet)
