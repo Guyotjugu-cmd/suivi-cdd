@@ -164,6 +164,11 @@ st.markdown(
     .affiche .taux i { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 0.45rem; }
     .tuile-detail { margin: 0; color: var(--gris); font-size: 0.92rem; }
     /* Cartes d'information */
+    .fiche-lue { background: #FFFFFF; border: 1px solid #E6E5E9; border-radius: 16px; padding: 0.4rem 1.2rem 1.1rem; }
+    .fiche-lue dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 0.9rem 1.5rem; margin: 0; }
+    .fiche-lue dt { font-weight: 400; font-size: 0.92rem; color: #5B6478; }
+    .fiche-lue dd { margin: 0.1rem 0 0 !important; font-weight: 500; color: var(--nuit); overflow-wrap: anywhere; }
+    .fiche-lue .reste { margin: 1.1rem 0 0; font-size: 0.92rem; color: #5B6478; }
     .carte-info { background: #FFFFFF; border: 1px solid #EFEEF1; border-radius: 12px; padding: 0.8rem 1rem; margin-bottom: 0.7rem; }
     .carte-info .tag-carte { font-weight: 700; font-size: 0.92rem; color: var(--alerte); }
     .carte-info.info .tag-carte { color: var(--bleu); }
@@ -895,7 +900,7 @@ def suivi_taches() -> None:
             else:
                 st.session_state.setdefault("erreurs_taches", []).append(x["message"])
         if any(x.get("maj_dossier") for _, x in finies):
-            st.session_state["dossier_version"] = st.session_state.get("dossier_version", 0) + 1
+            dossier_modifie()
         if finies and not attente:
             st.rerun()  # toute la page se met à jour (listes, compteurs) et le suivi s'arrête
 
@@ -986,6 +991,29 @@ def get_dossier(_classeur: sheets.Classeur, version: int) -> tuple[dict, dict]:
 @st.cache_data(ttl=300, show_spinner="Lecture des ventes…")
 def get_ventes(_classeur: sheets.Classeur, version: int) -> tuple:
     return isa.charger(dc.Registre(_classeur.tableur))
+
+
+def dossier_modifie() -> None:
+    """À appeler après chaque enregistrement. La mémoire est commune à toutes les ouvertures de l'application, alors
+    que « dossier_version » repart à 0 à chacune : sans la vider, une réouverture montrait les données d'avant."""
+    get_dossier.clear()
+    get_ventes.clear()
+    st.session_state["dossier_version"] = st.session_state.get("dossier_version", 0) + 1
+
+
+def fiche_lecture(fiche: dict) -> None:
+    """Fiche entreprise enregistrée, à consulter : seules les informations connues, puis ce qui reste à compléter."""
+    def lignes(champs: list[str]) -> str:
+        return "".join(f"<div><dt>{html.escape(c)}</dt><dd>{html.escape(fiche[c]).replace(chr(10), '<br>')}</dd></div>"
+                       for c in champs if fiche[c])
+
+    blocs = [("Entreprise", dc.CHAMPS_FICHE[:6]), ("Contacts", dc.CHAMPS_FICHE[6:12]),
+             ("Pièces et notes", dc.CHAMPS_FICHE[12:])]
+    corps = "".join(f'<p class="section">{t}</p><dl>{l}</dl>' for t, champs in blocs if (l := lignes(champs)))
+    reste = [c for c in dc.CHAMPS_FICHE if not fiche[c]]
+    if reste:
+        corps += f'<p class="reste">Pas encore renseigné : {html.escape(", ".join(reste))}.</p>'
+    st.html(f'<div class="fiche-lue">{corps}</div>')
 
 
 def carte(genre: str, tag: str, texte_: str) -> None:
@@ -1113,7 +1141,7 @@ if page == "accueil":
                        help="Ajoute son tableau vide dans le mois affiché."):
             fenetre_nouvelle_entreprise(tables, onglets, onglet)
         if a[1].button("Actualiser", icon=":material/refresh:", width="stretch"):
-            ss["dossier_version"] = ss.get("dossier_version", 0) + 1
+            dossier_modifie()
             actualiser()
         a[2].link_button("Google Sheet", classeur.url, icon=":material/open_in_new:", width="stretch")
         if config.APP_PASSWORD and a[3].button("Se déconnecter", icon=":material/logout:", width="stretch",
@@ -2174,7 +2202,7 @@ if page == "docs" and vue_docs == "dossier":
                 except Exception as err:  # noqa: BLE001
                     st.error(f"Enregistrement impossible : {err}")
                 else:
-                    ss["dossier_version"] += 1
+                    dossier_modifie()
                     ss["isa_n"] += 1
                     ss.pop("isa_drive", None)
                     if relie:
@@ -2221,7 +2249,7 @@ if page == "docs" and vue_docs == "dossier":
                 except Exception as err:  # noqa: BLE001
                     st.error(f"Suppression impossible : {err}")
                 else:
-                    ss["dossier_version"] += 1
+                    dossier_modifie()
                     ss["dossier_ok"] = f"Import Isanet de {nom} retiré."
                     st.rerun()
 
@@ -2567,6 +2595,8 @@ if page == "archives":
 
 
 # --------------------------------------------------------------------------- dossier comptable
+if page != "dossier" or ss.get("dossier_partie") != "fiche":
+    ss.pop("fiche_modif", None)  # en revenant, on retrouve la fiche à consulter, pas le formulaire
 if page == "dossier":
     entete("Dossier comptable", AUJOURDHUI)
     barre_contexte()
@@ -2717,7 +2747,7 @@ if page == "dossier":
                 else:
                     for f in gardees:
                         lues.pop(f["Id"], None)
-                    ss["dossier_version"] += 1
+                    dossier_modifie()
                     ss["dossier_ok"] = f"TVA enregistrée pour {pluriel(len(gardees), 'facture')}."
                     st.rerun()
             if b2.button("Relire ces documents", icon=":material/refresh:", width="stretch", key="tva_relire"):
@@ -2763,7 +2793,7 @@ if page == "dossier":
                     except Exception as err:  # noqa: BLE001
                         st.error(f"Enregistrement impossible : {err}")
                     else:
-                        ss["dossier_version"] += 1
+                        dossier_modifie()
                         ss["dossier_ok"] = "Choix enregistrés."
                         st.rerun()
         carte("info", "Estimation, pas une déclaration",
@@ -2772,53 +2802,73 @@ if page == "dossier":
 
     if partie == "fiche":
         remplis = sum(1 for c in dc.CHAMPS_UTILES if fiche_d[c])
-        st.caption(f"Tout est facultatif : laissez vide ce que vous ne connaissez pas encore, vous le compléterez plus "
-                   f"tard. {remplis} information(s) principale(s) sur {len(dc.CHAMPS_UTILES)} renseignée(s).")
-        with st.form(f"fiche_{nom}_{v_d}"):
-            def champ(col, c: str, **kw) -> str:
-                return col.text_input(c, fiche_d[c], key=f"fi_{c}_{nom}_{v_d}", **kw)
+        # formulaire ouvert : (entreprise, fiche telle qu'affichée à l'ouverture), pour n'enregistrer que les vrais changements
+        ouvert = ss.get("fiche_modif")
+        if any(fiche_d.values()) and not (ouvert and ouvert[0] == nom):
+            st.caption(f"Fiche enregistrée. {remplis} information(s) principale(s) sur {len(dc.CHAMPS_UTILES)} "
+                       "renseignée(s).")
+            fiche_lecture(fiche_d)
+            if st.button("Modifier la fiche", icon=":material/edit:", key="fiche_modifier", width="stretch"):
+                ss["fiche_modif"] = (nom, fiche_d)
+                st.rerun()
+        else:
+            if not (ouvert and ouvert[0] == nom):
+                ouvert = ss["fiche_modif"] = (nom, fiche_d)
+            base_f = ouvert[1]
+            st.caption(f"Tout est facultatif : laissez vide ce que vous ne connaissez pas encore, vous le compléterez plus "
+                       f"tard. {remplis} information(s) principale(s) sur {len(dc.CHAMPS_UTILES)} renseignée(s).")
+            with st.form(f"fiche_{nom}_{v_d}"):
+                def champ(col, c: str, **kw) -> str:
+                    return col.text_input(c, base_f[c], key=f"fi_{c}_{nom}_{v_d}", **kw)
 
-            saisie_f: dict[str, str] = {}
-            section("Entreprise")
-            g, d_ = st.columns(2)
-            saisie_f["Forme juridique"] = champ(g, "Forme juridique", placeholder="SASU, SARL, EARL…")
-            saisie_f["SIRET"] = champ(d_, "SIRET", placeholder="14 chiffres")
-            saisie_f["N° TVA"] = champ(g, "N° TVA", placeholder="FR…")
-            regimes = [""] + dc.REGIMES_TVA + ([fiche_d["Régime de TVA"]] if fiche_d["Régime de TVA"]
-                                              and fiche_d["Régime de TVA"] not in dc.REGIMES_TVA else [])
-            saisie_f["Régime de TVA"] = d_.selectbox(
-                "Régime de TVA", regimes, index=regimes.index(fiche_d["Régime de TVA"]),
-                format_func=lambda x: x or "Je ne sais pas encore", key=f"fi_regime_{nom}_{v_d}")
-            saisie_f["Date de clôture"] = champ(g, "Date de clôture", placeholder="31/12")
-            saisie_f["Adresse"] = champ(d_, "Adresse")
-            section("Contacts")
-            g, d_ = st.columns(2)
-            saisie_f["Dirigeant"] = champ(g, "Dirigeant")
-            saisie_f["Téléphone"] = champ(d_, "Téléphone")
-            saisie_f["E-mail"] = champ(g, "E-mail")
-            saisie_f["Expert-comptable"] = champ(d_, "Expert-comptable", placeholder="Nom du cabinet")
-            saisie_f["E-mail expert-comptable"] = champ(g, "E-mail expert-comptable")
-            saisie_f["Logiciel comptable"] = champ(d_, "Logiciel comptable", placeholder="Celui du cabinet")
-            section("Pièces attendues chaque mois")
-            saisie_f["Pièces attendues"] = st.text_area(
-                "Une pièce par ligne", fiche_d["Pièces attendues"], key=f"fi_pieces_{nom}_{v_d}",
-                placeholder="Orange\nAvia\nRelevé bancaire",
-                help="Écrivez le nom tel qu'il apparaît dans vos documents. L'application vous dira chaque mois "
-                     "ce qui n'est pas arrivé.")
-            saisie_f["Notes"] = st.text_area("Notes", fiche_d["Notes"], key=f"fi_notes_{nom}_{v_d}")
-            ok_f = st.form_submit_button("Enregistrer la fiche", type="primary", icon=":material/save:",
-                                         width="stretch")
-        if ok_f:
-            saisie_f = {k: v.strip() for k, v in saisie_f.items()}
-            saisie_f["SIRET"] = "".join(saisie_f["SIRET"].split())
-            try:
-                with st.spinner("Enregistrement…"):
-                    registre.enregistrer_fiche(nom, saisie_f)
-            except Exception as err:  # noqa: BLE001
-                st.error(f"Enregistrement impossible : {err}")
-            else:
-                ss["dossier_version"] += 1
-                ss["dossier_ok"] = f"Fiche de {nom} enregistrée."
+                saisie_f: dict[str, str] = {}
+                section("Entreprise")
+                g, d_ = st.columns(2)
+                saisie_f["Forme juridique"] = champ(g, "Forme juridique", placeholder="SASU, SARL, EARL…")
+                saisie_f["SIRET"] = champ(d_, "SIRET", placeholder="14 chiffres")
+                saisie_f["N° TVA"] = champ(g, "N° TVA", placeholder="FR…")
+                regimes = [""] + dc.REGIMES_TVA + ([base_f["Régime de TVA"]] if base_f["Régime de TVA"]
+                                                  and base_f["Régime de TVA"] not in dc.REGIMES_TVA else [])
+                saisie_f["Régime de TVA"] = d_.selectbox(
+                    "Régime de TVA", regimes, index=regimes.index(base_f["Régime de TVA"]),
+                    format_func=lambda x: x or "Je ne sais pas encore", key=f"fi_regime_{nom}_{v_d}")
+                saisie_f["Date de clôture"] = champ(g, "Date de clôture", placeholder="31/12")
+                saisie_f["Adresse"] = champ(d_, "Adresse")
+                section("Contacts")
+                g, d_ = st.columns(2)
+                saisie_f["Dirigeant"] = champ(g, "Dirigeant")
+                saisie_f["Téléphone"] = champ(d_, "Téléphone")
+                saisie_f["E-mail"] = champ(g, "E-mail")
+                saisie_f["Expert-comptable"] = champ(d_, "Expert-comptable", placeholder="Nom du cabinet")
+                saisie_f["E-mail expert-comptable"] = champ(g, "E-mail expert-comptable")
+                saisie_f["Logiciel comptable"] = champ(d_, "Logiciel comptable", placeholder="Celui du cabinet")
+                section("Pièces attendues chaque mois")
+                saisie_f["Pièces attendues"] = st.text_area(
+                    "Une pièce par ligne", base_f["Pièces attendues"], key=f"fi_pieces_{nom}_{v_d}",
+                    placeholder="Orange\nAvia\nRelevé bancaire",
+                    help="Écrivez le nom tel qu'il apparaît dans vos documents. L'application vous dira chaque mois "
+                         "ce qui n'est pas arrivé.")
+                saisie_f["Notes"] = st.text_area("Notes", base_f["Notes"], key=f"fi_notes_{nom}_{v_d}")
+                ok_f = st.form_submit_button("Enregistrer la fiche", type="primary", icon=":material/save:",
+                                             width="stretch")
+            if ok_f:
+                saisie_f = {k: v.strip() for k, v in saisie_f.items()}
+                saisie_f["SIRET"] = "".join(saisie_f["SIRET"].split())
+                # seulement ce qui a changé à l'écran : une case restée vide n'efface jamais une information enregistrée
+                changes_f = {k: v for k, v in saisie_f.items() if v != base_f[k]}
+                try:
+                    with st.spinner("Enregistrement…"):
+                        if changes_f:
+                            registre.enregistrer_fiche(nom, changes_f)
+                except Exception as err:  # noqa: BLE001
+                    st.error(f"Enregistrement impossible : {err}")
+                else:
+                    dossier_modifie()
+                    ss.pop("fiche_modif", None)
+                    ss["dossier_ok"] = f"Fiche de {nom} enregistrée."
+                    st.rerun()
+            if any(fiche_d.values()) and st.button("Annuler", key="fiche_annuler", width="stretch"):
+                ss.pop("fiche_modif", None)
                 st.rerun()
         if doute := dc.siret_douteux(fiche_d["SIRET"]):
             st.warning(f"{doute} Vérifiez-le sur un document officiel.")
@@ -3184,7 +3234,7 @@ if page == "dossier":
                     except Exception as err:  # noqa: BLE001
                         st.error(f"Enregistrement impossible : {err}")
                     else:
-                        ss["dossier_version"] += 1
+                        dossier_modifie()
                         ss["dossier_ok"] = f"Enregistré : {pluriel(len(a_ecrire), 'facture')}."
                         st.rerun()
 
