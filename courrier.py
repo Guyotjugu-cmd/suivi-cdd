@@ -13,6 +13,7 @@ from clients import email_valide
 
 # Gmail limite un message à 25 Mo une fois les fichiers encodés, ce qui les grossit d'environ un tiers.
 TAILLE_MAX = 18 * 1024 * 1024
+PAR_LOT = 10  # clients par appel, pour rester loin de la durée limite du script
 
 
 class ErreurCourrier(Exception):
@@ -25,8 +26,6 @@ class ErreurCourrier(Exception):
 
 def envoyer(url: str, jeton: str, a: str, objet: str, message: str, pieces: list[tuple[str, str, bytes]], ref: str) -> None:
     """`pieces` : (nom, type MIME, contenu). `ref` : la même pour un nouvel essai, le script n'envoie alors qu'une fois."""
-    if not url.startswith("https://script.google.com/"):
-        raise ErreurCourrier("L'adresse du script mail est invalide (elle doit commencer par https://script.google.com/).")
     if not email_valide(a):
         raise ErreurCourrier("L'adresse e-mail du client semble incorrecte.")
     if not objet.strip() or not message.strip():
@@ -35,11 +34,39 @@ def envoyer(url: str, jeton: str, a: str, objet: str, message: str, pieces: list
         raise ErreurCourrier("Un document est vide ou manquant.")
     if sum(len(c) for _, _, c in pieces) > TAILLE_MAX:
         raise ErreurCourrier("Les documents dépassent 18 Mo au total : envoyez-les en plusieurs fois.")
+    _appeler(url, {
+        "jeton": jeton, "action": "envoyer", "ref": ref, "a": a, "objet": " ".join(objet.split()), "message": message,
+        "pieces": [{"nom": n, "type": t or "application/octet-stream", "donnees": base64.b64encode(c).decode()}
+                   for n, t, c in pieces]})
+
+
+def envoyer_newsletter(url: str, jeton: str, expediteur: str, objet: str, prete, clients: list[tuple[str, str]]) -> dict[str, dict]:
+    """`clients` : (adresse, référence), au plus PAR_LOT. Un mail séparé par client. Renvoie l'état de chaque référence."""
+    if any(not email_valide(a) for a, _ in clients):
+        raise ErreurCourrier("Une adresse e-mail semble incorrecte.")
+    rep = _appeler(url, {
+        "jeton": jeton, "action": "newsletter", "expediteur": expediteur, "objet": " ".join(objet.split()), "lien": url,
+        "html": prete.corps, "texte": prete.texte,
+        "images": [{"cid": c, "type": t, "donnees": d} for c, t, d in prete.images],
+        "clients": [{"a": a, "ref": r} for a, r in clients]})
+    return {e["ref"]: e for e in rep.get("etats", [])}
+
+
+def desinscrits(url: str, jeton: str) -> tuple[set[str], int]:
+    """(adresses désinscrites en minuscules, nombre de newsletters qui peuvent encore partir aujourd'hui)."""
+    rep = _appeler(url, {"jeton": jeton, "action": "desinscrits"})
+    return {str(a).lower() for a in rep.get("adresses", [])}, int(rep.get("reste", 0))
+
+
+def desinscrire(url: str, jeton: str, a: str) -> None:
+    _appeler(url, {"jeton": jeton, "action": "desinscrire", "a": a})
+
+
+def _appeler(url: str, charge: dict) -> dict:
+    if not url.startswith("https://script.google.com/"):
+        raise ErreurCourrier("L'adresse du script mail est invalide (elle doit commencer par https://script.google.com/).")
     try:
-        r = requests.post(url, timeout=120, json={
-            "jeton": jeton, "action": "envoyer", "ref": ref, "a": a, "objet": " ".join(objet.split()), "message": message,
-            "pieces": [{"nom": n, "type": t or "application/octet-stream", "donnees": base64.b64encode(c).decode()}
-                       for n, t, c in pieces]})
+        r = requests.post(url, timeout=120, json=charge)
         r.raise_for_status()
         rep = r.json()
     except requests.ConnectTimeout as e:
@@ -50,4 +77,7 @@ def envoyer(url: str, jeton: str, a: str, objet: str, message: str, pieces: list
         raise ErreurCourrier("La boîte mail a donné une réponse inattendue. Vérifiez le déploiement du script "
                              "(accès « Tout le monde »).", incertain=True) from e
     if rep.get("ok") is not True:
+        if rep.get("erreur") == "action inconnue":
+            raise ErreurCourrier("Le script mail est une ancienne version : remplacez-le par le nouveau Mail.gs.")
         raise ErreurCourrier(f"Le mail n'est pas parti : {rep.get('erreur', 'erreur inconnue')}.")
+    return rep

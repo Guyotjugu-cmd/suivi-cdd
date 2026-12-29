@@ -68,6 +68,13 @@ def noter_envoi(reg: Registre, entreprise: str, fiche: dict, email: str, objet: 
         "E-mail": email, "Objet": objet, "Documents": "\n".join(documents), "Envoyé le": maintenant()}])
 
 
+def noter_newsletter(reg: Registre, entreprise: str, objet: str, faits: list[tuple[dict, str]]) -> None:
+    """`faits` : (fiche, référence) de chaque client à qui la newsletter est partie."""
+    reg.ecrire(ONGLET_ENVOIS, COLONNES_ENVOI, lambda l: texte(l.get("Id")), [{
+        "Id": ref, "Entreprise": config.canonique(entreprise), "Id client": f["Id"], "Client": f["Nom"],
+        "E-mail": f["E-mail"], "Objet": objet, "Documents": "Newsletter", "Envoyé le": maintenant()} for f, ref in faits])
+
+
 def _identite(l: dict) -> str:
     return cle(config.canonique(texte(l.get("Entreprise")))) + "|" + texte(l.get("Id"))
 

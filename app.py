@@ -49,6 +49,7 @@ import coins as coins_ui
 import bulletins as bu
 import clients as cl
 import courrier
+import newsletter as nl
 import tri
 import cotisations as co
 import dossier as dc
@@ -2793,6 +2794,180 @@ if page == "dossier":
                 ss.pop("env_ref", None)
             fenetre_envoi(f, objet, message, docs_c, fichiers or [])
 
+    @st.dialog("Envoyer cette newsletter ?")
+    def fenetre_newsletter(exp: str, objet: str, origine: str, prete: nl.Prete, vers: list[dict]) -> None:
+        st.markdown(f"**De la part de :** {html.escape(exp)}  \n**Objet :** {html.escape(objet)}  \n"
+                    f"**À :** {pluriel(len(vers), 'client')} de {html.escape(nom)}")
+        st.text(", ".join(f["Nom"] for f in vers[:15]) + (f" et {len(vers) - 15} autres" if len(vers) > 15 else ""))
+        st.caption("Chaque client reçoit son propre mail et ne voit pas les autres adresses. Un mail envoyé ne peut pas être repris.")
+        c1, c2 = st.columns(2)
+        if c1.button("Annuler", width="stretch", key="nl_non"):
+            st.rerun()
+        if not c2.button("Envoyer", type="primary", icon=":material/send:", width="stretch", key="nl_oui"):
+            return
+        refs = {f["Id"]: nl.reference(origine, exp, f["E-mail"]) for f in vers}
+        compte = {"envoye": 0, "desinscrit": 0, "limite": 0, "erreur": 0}
+        rates, arret, non_notes = [], "", False
+        barre = st.progress(0.0, "Envoi en cours, gardez cette page ouverte…")
+        for i in range(0, len(vers), courrier.PAR_LOT):
+            lot = vers[i:i + courrier.PAR_LOT]
+            try:
+                etats = courrier.envoyer_newsletter(C.MAIL_URL, C.MAIL_JETON, exp, objet, prete,
+                                                    [(f["E-mail"], refs[f["Id"]]) for f in lot])
+            except courrier.ErreurCourrier as err:
+                arret = str(err)
+                break
+            partis = []
+            for f in lot:
+                etat = etats.get(refs[f["Id"]], {}).get("etat", "erreur")
+                compte[etat if etat in compte else "erreur"] += 1
+                if etat == "envoye":
+                    partis.append((f, refs[f["Id"]]))
+                elif etat not in compte or etat == "erreur":
+                    rates.append(f["Nom"])
+            if partis:
+                try:
+                    cl.noter_newsletter(registre, nom, objet, partis)
+                except Exception:  # noqa: BLE001 - les mails, eux, sont bien partis
+                    non_notes = True
+            barre.progress(min(1.0, (i + len(lot)) / len(vers)), "Envoi en cours, gardez cette page ouverte…")
+            if compte["limite"]:
+                break
+        n = compte["envoye"]
+        ss["nl_bilan"] = {
+            "ok": f"Newsletter envoyée à {pluriel(n, 'client')}." if n else "",
+            "alertes": [a for a in (
+                "La limite d'envoi du jour est atteinte. Revenez demain avec le même fichier : ceux qui l'ont déjà reçue seront "
+                "écartés." if compte["limite"] else "",
+                f"{arret} L'envoi s'est arrêté là. Vous pouvez reprendre dans les 6 heures avec le même fichier, sans envoyer deux fois "
+                "le même mail." if arret else "",
+                f"Désinscrits entre-temps, donc sans newsletter : {compte['desinscrit']}." if compte["desinscrit"] else "",
+                "Non envoyée à : " + ", ".join(rates) + "." if rates else "",
+                "Des envois n'ont pas pu être notés dans l'historique de ROTTA. Ne renvoyez pas cette newsletter."
+                if non_notes else "") if a]}
+        get_clients.clear()
+        ss.pop("nl_etat", None)
+        st.rerun()
+
+    def vue_newsletter(liste: list[dict], refs_faites: set[str]) -> None:
+        if st.button(f"Tous les clients de {nom}", icon=":material/arrow_back:", key="nl_retour"):
+            ss.pop("nl_ouverte", None)
+            st.rerun()
+        section("Envoyer une newsletter")
+
+        def montrer_bilan() -> None:  # à côté du bouton d'envoi : la page ne remonte pas toute seule
+            if bilan := ss.pop("nl_bilan", None):
+                if bilan["ok"]:
+                    st.success(bilan["ok"], icon=":material/check_circle:")
+                for a in bilan["alertes"]:
+                    st.warning(a)
+
+        fic = st.file_uploader("Votre newsletter (fichier HTML)", type=["html", "htm"], key="nl_fichier")
+        if not fic:
+            return
+        try:
+            origine = nl.lire(fic.getvalue())
+        except nl.ErreurNewsletter as err:
+            st.error(str(err))
+            return
+        k = hashlib.sha1(origine.encode()).hexdigest()[:10]
+        exp = st.selectbox("Envoyer au nom de", noms, index=noms.index(nom), key=f"nl_exp_{nom}")
+        if not nl.parle_de(origine, exp):
+            st.warning(f"Le texte de cette newsletter ne cite pas {exp}. Vérifiez qu'elle est bien au bon nom.")
+        if exp != nom:
+            st.caption(f"Les destinataires sont les clients de {nom}. Ils doivent savoir pourquoi {exp} leur écrit.")
+        objet = st.text_input("Objet du mail", nl.titre(origine), key=f"nl_obj_{k}", max_chars=200)
+        mentions = {m: st.text_input(f"À compléter : {m.strip('[]')}", key=f"nl_m_{k}_{i}")
+                    for i, m in enumerate(nl.a_completer(origine))}
+        page_n = nl.completer(origine, mentions)
+        with st.expander("Voir la newsletter", icon=":material/visibility:", expanded=True):
+            st.iframe(nl.apercu(page_n), height=600)
+        try:
+            prete = nl.preparer(page_n, exp)
+        except nl.ErreurNewsletter as err:
+            st.info(str(err), icon=":material/edit:")
+            return
+        if not (C.MAIL_URL and C.MAIL_JETON):
+            carte("info", "Boîte mail pas encore reliée", "La newsletter est prête. Il reste à relier votre boîte mail à ROTTA pour "
+                  "l'envoyer.")
+            return
+        if "nl_etat" not in ss:
+            try:
+                with st.spinner("Lecture des désinscriptions…"):
+                    ss["nl_etat"] = courrier.desinscrits(C.MAIL_URL, C.MAIL_JETON)
+            except courrier.ErreurCourrier as err:
+                montrer_bilan()
+                st.error(f"La liste des désinscrits n'a pas pu être lue, donc rien ne peut partir. {err}")
+                return
+        non, reste = ss["nl_etat"]
+
+        section("1. L'essayer sur vous")
+        moi = st.text_input("Votre adresse e-mail", key="nl_moi").strip()
+        if st.button("M'envoyer un essai", icon=":material/outgoing_mail:", width="stretch", key="nl_essai",
+                     disabled=not moi or not objet.strip()):
+            if not cl.email_valide(moi):
+                st.error("Cette adresse e-mail semble incorrecte.")
+            else:
+                ref_e = cl.nouvel_id()
+                try:
+                    with st.spinner("Envoi de l'essai…"):
+                        etat = courrier.envoyer_newsletter(C.MAIL_URL, C.MAIL_JETON, exp, f"[Essai] {objet}", prete,
+                                                           [(moi, ref_e)]).get(ref_e, {}).get("etat")
+                except courrier.ErreurCourrier as err:
+                    st.error(str(err))
+                else:
+                    if etat == "envoye":
+                        st.success(f"Essai envoyé à {moi}. Regardez-le sur votre téléphone avant de continuer.")
+                    else:
+                        st.error({"desinscrit": "Cette adresse est désinscrite des newsletters.",
+                                  "limite": "La limite d'envoi du jour est atteinte."}.get(etat, "L'essai n'est pas parti."))
+
+        section("2. Choisir les clients")
+        montrer_bilan()
+        possibles, vus = {}, set()
+        sans = faits = partis_non = 0
+        for f in liste:
+            mail = f["E-mail"].lower()
+            if not cl.email_valide(f["E-mail"]):
+                sans += 1
+            elif mail in non:
+                partis_non += 1
+            elif nl.reference(origine, exp, mail) in refs_faites:
+                faits += 1
+            elif mail not in vus:  # deux fiches à la même adresse : un seul mail
+                vus.add(mail)
+                possibles[f["Id"]] = f
+        tous = st.toggle(f"Tous les clients possibles ({len(possibles)})", key=f"nl_tous_{nom}", disabled=not possibles)
+        choisis = list(possibles) if tous else st.multiselect(
+            "Clients", list(possibles), key=f"nl_vers_{nom}", placeholder="Choisissez…",
+            format_func=lambda i: f"{possibles[i]['Nom']} ({possibles[i]['E-mail']})" if i in possibles else "Client retiré")
+        ecartes = [t_ for n_, t_ in ((sans, f"{sans} sans adresse e-mail correcte"), (partis_non, f"{partis_non} désinscrits"),
+                                     (faits, f"{faits} l'ont déjà reçue")) if n_]
+        st.caption((f"Écartés : {', '.join(ecartes)}. " if ecartes else "")
+                   + f"Votre boîte mail peut encore envoyer {pluriel(reste, 'newsletter')} aujourd'hui.")
+        if len(choisis) > reste:
+            st.warning(f"Seuls les {reste} premiers partiront aujourd'hui. Revenez demain avec le même fichier pour la suite."
+                       if reste else "La limite d'envoi du jour est atteinte, revenez demain.")
+        vers = [possibles[i] for i in choisis if i in possibles]
+        if st.button("Vérifier et envoyer", type="primary", icon=":material/send:", width="stretch", key="nl_ok",
+                     disabled=not vers or not objet.strip() or not reste):
+            fenetre_newsletter(exp, objet, origine, prete, vers)
+
+        with st.expander("Désinscrire quelqu'un qui vous l'a demandé", icon=":material/unsubscribe:"):
+            adr = st.text_input("Son adresse e-mail", key="nl_adr_non").strip()
+            if st.button("Désinscrire", key="nl_desinscrire", width="stretch", disabled=not adr):
+                if not cl.email_valide(adr):
+                    st.error("Cette adresse e-mail semble incorrecte.")
+                else:
+                    try:
+                        courrier.desinscrire(C.MAIL_URL, C.MAIL_JETON, adr)
+                    except courrier.ErreurCourrier as err:
+                        st.error(str(err))
+                    else:
+                        ss.pop("nl_etat", None)
+                        ss["nl_bilan"] = {"ok": f"{adr} ne recevra plus de newsletter.", "alertes": []}
+                        st.rerun()
+
     def vue_clients() -> None:
         try:
             toutes_c, envois_c = get_clients(classeur, v_d)
@@ -2826,6 +3001,12 @@ if page == "dossier":
                              hide_index=True, width="stretch", column_config={
                                  "Envoyé le": st.column_config.DatetimeColumn(format="DD/MM/YYYY HH:mm")})
             return
+        if ss.get("nl_ouverte"):
+            vue_newsletter(liste, {e["Id"] for e in envois_c})
+            return
+        if liste and st.button("Envoyer une newsletter", icon=":material/campaign:", width="stretch", key="nl_ouvrir"):
+            ss["nl_ouverte"] = True
+            st.rerun()
         if st.button("Ajouter un client", type="primary", icon=":material/person_add:", width="stretch", key="cl_ajouter"):
             fenetre_client(None, liste)
         if not liste:
