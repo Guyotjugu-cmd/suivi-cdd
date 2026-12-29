@@ -165,9 +165,9 @@ st.markdown(
     .tuile-detail { margin: 0; color: var(--gris); font-size: 0.92rem; }
     /* Cartes d'information */
     .fiche-lue { background: #FFFFFF; border: 1px solid #E6E5E9; border-radius: 16px; padding: 0.4rem 1.2rem 1.1rem; }
-    .fiche-lue dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 0.9rem 1.5rem; margin: 0; }
-    .fiche-lue dt { font-weight: 400; font-size: 0.92rem; color: #5B6478; }
-    .fiche-lue dd { margin: 0.1rem 0 0 !important; font-weight: 500; color: var(--nuit); overflow-wrap: anywhere; }
+    .fiche-lue dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 0.9rem 1.5rem; margin: 0 !important; padding: 0 !important; }
+    .fiche-lue dt { margin: 0 !important; padding: 0 !important; font-weight: 400; font-size: 0.92rem; color: #5B6478; }
+    .fiche-lue dd { margin: 0.1rem 0 0 !important; padding: 0 !important; font-weight: 500; color: var(--nuit); overflow-wrap: anywhere; }
     .fiche-lue .reste { margin: 1.1rem 0 0; font-size: 0.92rem; color: #5B6478; }
     .carte-info { background: #FFFFFF; border: 1px solid #EFEEF1; border-radius: 12px; padding: 0.8rem 1rem; margin-bottom: 0.7rem; }
     .carte-info .tag-carte { font-weight: 700; font-size: 0.92rem; color: var(--alerte); }
