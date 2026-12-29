@@ -87,13 +87,24 @@ def en_texte(page: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lignes)).strip()
 
 
-def preparer(page: str, expediteur: str) -> Prete:
-    """Page prête à partir. Lève ErreurNewsletter tant qu'il reste quelque chose à compléter."""
+def depuis_texte(message: str) -> str:
+    """Un message écrit dans ROTTA, mis en page sobrement, comme un mail personnel."""
+    paragraphes = "".join(f'<p style="margin:0 0 16px">{html.escape(p.strip()).replace(chr(10), "<br>")}</p>'
+                          for p in re.split(r"\n\s*\n", message.replace("\r", "")) if p.strip())
+    return ('<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0;background:#ffffff">'
+            '<div style="font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.6;color:#222222;max-width:600px;'
+            f'padding:20px">{paragraphes}</div></body></html>')
+
+
+def preparer(page: str, expediteur: str, mention: str = "") -> Prete:
+    """Page prête à partir, `mention` ajoutée tout en bas. Lève ErreurNewsletter tant qu'il reste quelque chose à compléter."""
     if reste := a_completer(page):
         raise ErreurNewsletter("Il reste à compléter : " + ", ".join(reste))
-    if LIEN not in page:  # toujours un moyen de se désinscrire
-        pied = (f'<p style="font-family:Arial,sans-serif;font-size:12px;color:#666;text-align:center;padding:16px">'
-                f'{html.escape(expediteur)} · <a href="{LIEN}" style="color:#666">Se désinscrire</a></p>')
+    lien = "" if LIEN in page else f'<a href="{LIEN}" style="color:#666">Se désinscrire</a>'  # toujours un moyen de refuser
+    if lien or mention:
+        pied = ('<p style="font-family:Arial,sans-serif;font-size:12px;line-height:1.5;color:#666;text-align:center;padding:16px">'
+                + " · ".join(x for x in (html.escape(expediteur), html.escape(mention), lien) if x) + "</p>")
         page = re.sub(r"</body>", lambda m: pied + m[0], page, count=1, flags=re.I) if re.search("</body>", page, re.I) \
             else page + pied
     if inconnues := set(re.findall(r"\{\{.*?\}\}", _visible(page))) - {LIEN}:
