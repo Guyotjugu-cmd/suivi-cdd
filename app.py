@@ -47,6 +47,8 @@ import indicateurs as ind
 import logos
 import coins as coins_ui
 import bulletins as bu
+import clients as cl
+import courrier
 import tri
 import cotisations as co
 import dossier as dc
@@ -131,6 +133,11 @@ st.markdown(
         margin-right: 5px; flex: none; }
     .jauge { height: 6px; border-radius: 3px; background: #E9E8EC; margin-top: 0.5rem; max-width: 170px; overflow: hidden; }
     .jauge i { display: block; height: 100%; background: var(--or); }
+    .contact { background: #FFFFFF; border: 1px solid var(--trait); border-radius: 16px; padding: 1.1rem 1.2rem; }
+    .contact h3 { margin: 0 0 0.9rem; padding: 0; font-size: 1.35rem; font-weight: 700; color: var(--nuit); }
+    .contact dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 0.9rem 1.5rem; margin: 0 !important; padding: 0 !important; }
+    .contact dt { margin: 0 !important; padding: 0 !important; font-weight: 400; font-size: 0.92rem; color: var(--gris); }
+    .contact dd { margin: 0.1rem 0 0 !important; padding: 0 !important; font-weight: 500; color: var(--nuit); overflow-wrap: anywhere; }
     [class*="st-key-rang_"] [data-testid="stElementContainer"]:has(.stButton) { position: absolute; inset: 0; width: 100% !important;
         height: 100% !important; }
     [class*="st-key-rang_"] .stButton, [class*="st-key-rang_"] .stButton > div { height: 100%; width: 100%; }
@@ -970,6 +977,11 @@ JOURS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"
 MOIS_COURTS = ["JANV", "FÉVR", "MARS", "AVR", "MAI", "JUIN", "JUIL", "AOÛT", "SEPT", "OCT", "NOV", "DÉC"]
 auj = date.today()
 AUJOURDHUI = f"{JOURS[auj.weekday()]} {auj.day}{'er' if auj.day == 1 else ''} {sheets.MOIS[auj.month - 1]}"
+
+
+@st.cache_data(ttl=300, show_spinner="Lecture des clients…")
+def get_clients(_classeur: sheets.Classeur, version: int) -> tuple[list[dict], list[dict]]:
+    return cl.charger(dc.Registre(_classeur.tableur))
 
 
 def donnees_mois(tabs: dict) -> pd.DataFrame:
@@ -2585,11 +2597,250 @@ if page == "dossier":
     fiche_d = dc.fiche_de(fiches_d, nom)
     ventes_e, articles_e, ecr_v, ecr_b, devis_e, fiches_e, imports_e = (isa.de(x, nom) for x in toutes_isa)
     registre = dc.Registre(classeur.tableur)
+    if ss.pop("vers_clients", False):
+        ss["dossier_partie"] = "clients"
     ss.setdefault("dossier_partie", "factures")  # peut aussi être choisi par un bouton de l'accueil
     partie = st.segmented_control(
-        "Partie", ["factures", "tva", "ventes", "fiche", "envoi"], key="dossier_partie",
-        format_func={"factures": ":material/receipt_long: Factures du mois", "tva": ":material/percent: TVA des achats", "ventes": ":material/trending_up: Ventes Isanet", "fiche": ":material/domain: Fiche entreprise",
+        "Partie", ["factures", "tva", "ventes", "fiche", "clients", "envoi"], key="dossier_partie",
+        format_func={"factures": ":material/receipt_long: Factures du mois", "tva": ":material/percent: TVA des achats", "ventes": ":material/trending_up: Ventes Isanet", "fiche": f":material/domain: Coordonnées de {nom}",
+                     "clients": f":material/contacts: Clients de {nom}",
                      "envoi": ":material/outbox: Contrôle et envoi"}.get) or "factures"
+
+    def clients_modifies(message: str) -> None:
+        get_clients.clear()
+        ss["dossier_ok"] = message
+        st.rerun()
+
+    @st.dialog("Fiche client")
+    def fenetre_client(f: dict | None, connus: list[dict]) -> None:
+        avant = f or {c: "" for c in cl.CHAMPS_CLIENT}
+        id_ = f["Id"] if f else "nouveau"
+        with st.form(f"client_{id_}", border=False):
+            v = {"Nom": st.text_input("Nom du client", avant["Nom"], key=f"cl_nom_{id_}"),
+                 "E-mail": st.text_input("E-mail", avant["E-mail"], key=f"cl_mail_{id_}",
+                                         help="C'est à cette adresse que partiront les factures."),
+                 "Contact": st.text_input("Personne à contacter", avant["Contact"], key=f"cl_contact_{id_}"),
+                 "Téléphone": st.text_input("Téléphone", avant["Téléphone"], key=f"cl_tel_{id_}"),
+                 "Adresse": st.text_input("Adresse", avant["Adresse"], key=f"cl_adr_{id_}"),
+                 "Forme juridique": st.text_input("Forme juridique", avant["Forme juridique"], key=f"cl_forme_{id_}"),
+                 "SIRET": st.text_input("SIRET", avant["SIRET"], key=f"cl_siret_{id_}"),
+                 "N° TVA": st.text_input("N° TVA", avant["N° TVA"], key=f"cl_tva_{id_}"),
+                 "Notes": st.text_area("Notes", avant["Notes"], key=f"cl_notes_{id_}")}
+            ok = st.form_submit_button("Enregistrer la fiche", type="primary", icon=":material/save:", width="stretch")
+        if not ok:
+            return
+        v = {k: x.strip() for k, x in v.items()}
+        v["SIRET"] = "".join(v["SIRET"].split())
+        if not v["Nom"]:
+            st.error("Écrivez le nom du client.")
+        elif v["E-mail"] and not cl.email_valide(v["E-mail"]):
+            st.error("Cette adresse e-mail semble incorrecte. Mettez une seule adresse.")
+        elif any(sheets.cle(x["Nom"]) == sheets.cle(v["Nom"]) and x["Id"] != id_ for x in connus):
+            st.error(f"« {v['Nom']} » a déjà une fiche. Ouvrez-la pour la modifier.")
+        else:
+            id_final = id_ if f else cl.nouvel_id()
+            try:
+                with st.spinner("Enregistrement…"):
+                    cl.enregistrer(registre, nom, id_final, v)
+            except Exception as err:  # noqa: BLE001
+                st.error(f"Enregistrement impossible : {err}")
+            else:
+                ss["client_ouvert"] = (nom, id_final)
+                clients_modifies(f"Fiche de {v['Nom']} enregistrée.")
+
+    @st.dialog("Supprimer cette fiche client ?")
+    def fenetre_suppr_client(f: dict) -> None:
+        st.markdown(f"**{html.escape(f['Nom'])}**")
+        st.write("La fiche ne s'affichera plus dans ROTTA. Les documents ne sont pas touchés.")
+        c1, c2 = st.columns(2)
+        if c1.button("Annuler", width="stretch", key="cl_sup_non"):
+            st.rerun()
+        if c2.button("Supprimer", type="primary", icon=":material/delete:", width="stretch", key="cl_sup_oui"):
+            try:
+                cl.supprimer(registre, nom, f)
+            except Exception as err:  # noqa: BLE001
+                st.error(f"Suppression impossible : {err}")
+            else:
+                ss.pop("client_ouvert", None)
+                clients_modifies(f"Fiche de {f['Nom']} supprimée.")
+
+    @st.dialog("Déplacer vers une fiche client")
+    def fenetre_reprendre_fiche() -> None:
+        """Coordonnées d'un client saisies par erreur dans la fiche de l'entreprise."""
+        remplies = [c for c in dc.CHAMPS_FICHE if fiche_d[c]]
+        client = st.text_input("Nom du client", key="rep_nom", placeholder="Nom de l'entreprise cliente").strip()
+        choisis = st.multiselect("Informations à déplacer", remplies, key="rep_champs",
+                                 default=[c for c in remplies if c not in cl.PAS_D_OFFICE],
+                                 format_func=lambda c: f"{c} : {fiche_d[c][:40]}", placeholder="Choisissez…")
+        st.caption(f"Elles seront écrites dans la fiche du client, puis retirées des coordonnées de {nom}. "
+                   f"Enlevez de la liste ce qui appartient vraiment à {nom}.")
+        c1, c2 = st.columns(2)
+        copier = c1.button("Copier seulement", width="stretch", key="rep_copier", disabled=not choisis)
+        deplacer = c2.button("Déplacer", type="primary", icon=":material/move_item:", width="stretch", key="rep_ok",
+                             disabled=not choisis)
+        if not (copier or deplacer):
+            return
+        if not client:
+            st.error("Écrivez le nom du client.")
+            return
+        try:
+            with st.spinner("Enregistrement…"):
+                actuelle = dc.fiche_de(registre.fiches(), nom)  # relue : jamais une version ancienne
+                if any(actuelle[c] != fiche_d[c] for c in choisis):
+                    st.error("La fiche a changé entre-temps. Touchez « Actualiser » sur l'Accueil, puis recommencez.")
+                    return
+                existantes, _ = cl.charger(registre)
+                if any(sheets.cle(x["Nom"]) == sheets.cle(client)
+                       for x in cl.de(existantes, nom, fiches_e, isa.contacts(ventes_e))):
+                    st.error(f"« {client} » a déjà une fiche dans les clients de {nom}.")
+                    return
+                id_final = cl.nouvel_id()
+                cl.enregistrer(registre, nom, id_final, {**cl.depuis_fiche(actuelle, choisis), "Nom": client})
+                get_clients.clear()
+                if deplacer:  # seulement une fois la fiche client écrite
+                    registre.enregistrer_fiche(nom, {c: "" for c in choisis})
+        except Exception as err:  # noqa: BLE001
+            st.error(f"Tout n'a pas pu être enregistré : {err}. Rien n'est perdu, vérifiez les deux pages.")
+            return
+        get_dossier.clear()
+        ss["dossier_version"] += 1
+        ss.pop("fiche_modif", None)
+        ss["client_ouvert"] = (nom, id_final)
+        ss["vers_clients"] = True  # le choix de la page se change avant l'affichage des boutons
+        clients_modifies(f"Fiche de {client} créée"
+                         + (f", et retirée des coordonnées de {nom}." if deplacer else "."))
+
+    @st.dialog("Envoyer ce mail ?")
+    def fenetre_envoi(f: dict, objet: str, message: str, docs: list[dict], fichiers: list) -> None:
+        noms_p = [d["nom"] for d in docs] + [x.name for x in fichiers]
+        st.markdown(f"**À :** {html.escape(f['E-mail'])}  \n**Objet :** {html.escape(objet)}")
+        st.markdown("**" + ("Document joint" if len(noms_p) == 1 else "Documents joints") + " :**")
+        for n in noms_p:
+            st.text(n)
+        st.caption("Un mail envoyé ne peut pas être repris.")
+        c1, c2 = st.columns(2)
+        if c1.button("Annuler", width="stretch", key="env_non"):
+            st.rerun()
+        if not c2.button("Envoyer", type="primary", icon=":material/send:", width="stretch", key="env_oui"):
+            return
+        ref = ss.setdefault("env_ref", cl.nouvel_id())  # gardée pour un nouvel essai : un seul mail part
+        try:
+            with st.spinner("Envoi du mail…"):
+                pieces = []
+                for d in docs:
+                    nom_l, mime_l, contenu_l = drive.lire(C.DRIVE_URL, C.DRIVE_JETON, d["id"])
+                    pieces.append((nom_l or d["nom"], mime_l, contenu_l))
+                pieces += [(x.name, x.type, x.getvalue()) for x in fichiers]
+                courrier.envoyer(C.MAIL_URL, C.MAIL_JETON, f["E-mail"], objet, message, pieces, ref)
+        except drive.ErreurDrive as err:
+            st.error(f"Le mail n'est pas parti, un document n'a pas pu être lu : {err}")
+            return
+        except courrier.ErreurCourrier as err:
+            st.error(str(err) + (" Regardez dans les messages envoyés de votre boîte mail avant de recommencer."
+                                 if err.incertain else ""))
+            return
+        ss.pop("env_ref", None)
+        ss["env_n"] = ss.get("env_n", 0) + 1  # vide le formulaire
+        try:
+            cl.noter_envoi(registre, nom, f, f["E-mail"], objet, noms_p, ref)
+            suite = ""
+        except Exception:  # noqa: BLE001 - le mail, lui, est bien parti
+            suite = " Il n'a pas pu être noté dans l'historique de ROTTA : ne le renvoyez pas."
+        get_clients.clear()
+        ss["mail_ok"] = f"Mail envoyé à {f['Nom']} ({f['E-mail']}).{suite}"  # affiché là où l'on vient d'appuyer
+        st.rerun()
+
+    def vue_envoi_client(f: dict) -> None:
+        section("Envoyer un document par mail")
+        if msg_m := ss.pop("mail_ok", None):
+            st.success(msg_m, icon=":material/check_circle:")
+        if not (C.MAIL_URL and C.MAIL_JETON):
+            carte("info", "Boîte mail pas encore reliée", "Il reste à relier votre boîte mail à ROTTA pour envoyer d'ici. En "
+                  "attendant, ouvrez le document dans les Archives, téléchargez-le et partagez-le avec l'app Mail.")
+            return
+        if not cl.email_valide(f["E-mail"]):
+            carte("warning", "Adresse e-mail manquante" if not f["E-mail"] else "Adresse e-mail à corriger",
+                  "Touchez « Modifier la fiche » et écrivez l'adresse du client.")
+            return
+        docs = []
+        if C.DRIVE_URL and C.DRIVE_JETON:
+            try:
+                with st.spinner("Lecture des archives…"):  # jamais les documents des salariés
+                    docs = [d for d in lu_vite("docs", nom).get("fichiers", [])
+                            if d.get("id") and d.get("axe", "factures") != "salaries"]
+            except drive.ErreurDrive as err:
+                st.warning(f"{err} Vous pouvez joindre un fichier de votre appareil.")
+        k_c = sheets.cle(f["Nom"])
+        docs.sort(key=lambda d: str(d.get("date", "")), reverse=True)
+        docs.sort(key=lambda d: k_c not in sheets.cle(d["nom"]))  # ceux au nom du client d'abord
+        par_id = {d["id"]: d for d in docs}
+        k = f"{f['Id']}_{ss.get('env_n', 0)}"
+        choix = st.selectbox(f"Document de {nom}", list(par_id), index=None, key=f"env_doc_{k}",
+                             placeholder="Choisissez la facture…",
+                             format_func=lambda i: par_id[i]["nom"] if i in par_id else "Document retiré")
+        fichiers = st.file_uploader("Ajouter un fichier de votre appareil", accept_multiple_files=True, key=f"env_fic_{k}",
+                                    type=["pdf", "jpg", "jpeg", "png", "heic", "xlsx", "csv", "docx"])
+        objet = st.text_input("Objet", f"Facture de {nom}", key=f"env_obj_{k}", max_chars=200)
+        message = st.text_area("Message", f"Bonjour,\n\nVeuillez trouver ci-joint la facture de {nom}.\n\nCordialement,\n{nom}",
+                               key=f"env_msg_{k}", height=190)
+        st.caption(f"Le mail partira de votre boîte mail vers {f['E-mail']}.")
+        docs_c = [par_id[choix]] if choix in par_id else []
+        if st.button("Vérifier et envoyer", type="primary", icon=":material/send:", width="stretch", key=f"env_ok_{k}",
+                     disabled=not (docs_c or fichiers) or not objet.strip() or not message.strip()):
+            contenu_env = (k, f["E-mail"], objet, message, choix, tuple((x.name, x.size) for x in fichiers or []))
+            if ss.get("env_pour") != contenu_env:  # un autre mail : nouvelle référence
+                ss["env_pour"] = contenu_env
+                ss.pop("env_ref", None)
+            fenetre_envoi(f, objet, message, docs_c, fichiers or [])
+
+    def vue_clients() -> None:
+        try:
+            toutes_c, envois_c = get_clients(classeur, v_d)
+        except Exception as err:  # noqa: BLE001
+            st.error(f"Lecture des clients impossible : {err}")
+            return
+        liste = cl.de(toutes_c, nom, fiches_e, isa.contacts(ventes_e))
+        ouvert = ss.get("client_ouvert")
+        f = next((x for x in liste if ouvert == (nom, x["Id"])), None)
+        if f:
+            if st.button(f"Tous les clients de {nom}", icon=":material/arrow_back:", key="cl_retour"):
+                ss.pop("client_ouvert", None)
+                st.rerun()
+            lignes = "".join(f"<div><dt>{html.escape(c)}</dt><dd>{html.escape(f[c]).replace(chr(10), '<br>')}</dd></div>"
+                             for c in cl.CHAMPS_CLIENT[1:] if f[c])
+            st.html(f'<div class="contact"><h3>{html.escape(f["Nom"])}</h3><dl>{lignes}</dl></div>')
+            if f["Isanet"]:
+                st.caption("Coordonnées venues d'Isanet. Si vous les modifiez ici, ROTTA garde votre version.")
+            c1, c2 = st.columns([2, 1])
+            if c1.button("Modifier la fiche", icon=":material/edit:", width="stretch", key="cl_modifier"):
+                fenetre_client(f, liste)
+            if c2.button("Supprimer", icon=":material/delete:", width="stretch", key="cl_supprimer"):
+                fenetre_suppr_client(f)
+            if doute := dc.siret_douteux(f["SIRET"]):
+                st.warning(f"{doute} Vérifiez-le sur un document officiel.")
+            vue_envoi_client(f)
+            if faits := cl.envois_de(envois_c, nom, f["Id"]):
+                section("Déjà envoyé")
+                st.dataframe(pd.DataFrame([{"Envoyé le": e["Envoyé le"], "Documents": e["Documents"].replace("\n", ", "),
+                                            "À": e["E-mail"], "Objet": e["Objet"]} for e in faits]),
+                             hide_index=True, width="stretch", column_config={
+                                 "Envoyé le": st.column_config.DatetimeColumn(format="DD/MM/YYYY HH:mm")})
+            return
+        if st.button("Ajouter un client", type="primary", icon=":material/person_add:", width="stretch", key="cl_ajouter"):
+            fenetre_client(None, liste)
+        if not liste:
+            st.info(f"Aucun client de {nom} pour l'instant.", icon=":material/contacts:")
+            return
+        mots = st.text_input("Rechercher un client", placeholder="Nom, ville, e-mail…", key=f"cl_cherche_{nom}")
+        trouves = cl.chercher(liste, mots)
+        st.caption(pluriel(len(trouves), "client") + (". Précisez la recherche pour voir les autres." if len(trouves) > 60 else ""))
+        with st.container(border=True, key="carte_clients"):
+            for i, x in enumerate(trouves[:60]):
+                detail = " · ".join(t_ for t_ in (x["E-mail"], x["Téléphone"]) if t_) or "Ni e-mail ni téléphone"
+                ligne_touchable(f"client_{i}", f'<div class="quoi"><p class="fort">{html.escape(x["Nom"])}</p>'
+                                f'<p class="fin">{html.escape(detail)}</p></div><i class="fleche"></i>',
+                                f"Ouvrir la fiche de {x['Nom']}", on_click=ss.update,
+                                kwargs={"client_ouvert": (nom, x["Id"])})
 
     def vue_tva_achats(toutes_f: list[tuple[dict, dict]]) -> None:
         """TVA récupérable d'après les factures d'achat des Archives : calcul, lecture automatique, choix par facture."""
@@ -2769,6 +3020,11 @@ if page == "dossier":
         carte("info", "Estimation, pas une déclaration",
               "Le mois est celui de la date de la facture. Pour des services, la TVA se récupère en principe quand la facture est "
               "payée. Le cabinet confirme ce qui est récupérable et pour quel mois.")
+
+    if partie == "fiche" and any(fiche_d[c] for c in cl.DEPUIS_FICHE):
+        if st.button(f"Ce sont les coordonnées d'un client de {nom} ? Les déplacer", icon=":material/move_item:",
+                     key="fiche_vers_client", width="stretch"):
+            fenetre_reprendre_fiche()
 
     if partie == "fiche":
         remplis = sum(1 for c in dc.CHAMPS_UTILES if fiche_d[c])
@@ -3094,6 +3350,9 @@ if page == "dossier":
             with o_v[7]:
                 vue_contacts()
 
+    elif partie == "clients":
+        vue_clients()
+
     elif not (C.DRIVE_URL and C.DRIVE_JETON):
         drive_non_relie()
     else:
@@ -3196,7 +3455,7 @@ if page == "dossier":
 
             section(f"Contrôle · {bu.libelle(per)}")
             if not attendues:
-                carte("info", "Pièces attendues", "Pas encore de liste. Ajoutez-la dans la fiche entreprise quand vous la "
+                carte("info", "Pièces attendues", "Pas encore de liste. Ajoutez-la dans les coordonnées de l'entreprise quand vous la "
                       "connaîtrez : l'application vous dira alors ce qui manque chaque mois.")
             elif manquantes_d:
                 carte("warning", "Pièces manquantes", ", ".join(manquantes_d))
