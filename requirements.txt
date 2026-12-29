@@ -2,7 +2,7 @@ streamlit==1.68.0   # version testée : évite une mise à jour surprise au red�
 gspread>=6.0
 google-auth>=2.0
 pandas>=2.0
-anthropic>=0.40   # uniquement pour l'onglet « Assistant IA » (optionnel)
+anthropic>=0.77   # onglet « Assistant IA » et brouillons de newsletters (optionnel)
 requests>=2.31
 opencv-python-headless>=4.8
 pillow>=10.0

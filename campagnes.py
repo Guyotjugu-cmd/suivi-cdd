@@ -15,7 +15,7 @@ from dossier import Registre, texte
 from sheets import cle
 
 ONGLET_CAMPAGNES = config.PREFIXE_ONGLETS_APP + "Campagnes"
-COLONNES = ["Id", "Entreprise", "Type", "Nom", "Expéditeur", "Objet", "Créée le", "Modifié le"]
+COLONNES = ["Id", "Entreprise", "Type", "Nom", "Expéditeur", "Objet", "Créée le", "Modifié le", "Message"]
 NEWSLETTER, PROSPECTION = "Newsletter", "Prospection"
 ECHEC = "Échec"
 MAUVAISE = "Adresse incorrecte"
@@ -46,10 +46,11 @@ def charger(reg: Registre) -> list[dict]:
     return [{c: texte(l.get(c)) for c in COLONNES} for l in reg.lire(ONGLET_CAMPAGNES) if texte(l.get("Id"))]
 
 
-def creer(reg: Registre, entreprise: str, id_: str, genre: str, nom: str, expediteur: str, objet: str, deja: bool) -> None:
+def creer(reg: Registre, entreprise: str, id_: str, genre: str, nom: str, expediteur: str, objet: str, deja: bool,
+          message: str = "") -> None:
     reg.ecrire(ONGLET_CAMPAGNES, COLONNES, lambda l: texte(l.get("Id")), [{
         "Id": id_, "Entreprise": config.canonique(entreprise), "Type": genre, "Nom": nom, "Expéditeur": expediteur,
-        "Objet": objet, **({} if deja else {"Créée le": cl.maintenant()})}])
+        "Objet": objet, "Message": message, **({} if deja else {"Créée le": cl.maintenant()})}])
 
 
 def noter(reg: Registre, entreprise: str, id_: str, genre: str, objet: str, faits: list[tuple[dict, str, bool]]) -> None:

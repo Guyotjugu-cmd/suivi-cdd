@@ -75,7 +75,7 @@ def completer(page: str, valeurs: dict[str, str]) -> str:
 
 
 def parle_de(page: str, nom: str) -> bool:
-    return nom.casefold() in en_texte(page).casefold()
+    return bool(re.search(rf"(?<!\w){re.escape(nom)}(?!\w)", en_texte(page), re.I))
 
 
 def en_texte(page: str) -> str:
@@ -87,14 +87,16 @@ def en_texte(page: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lignes)).strip()
 
 
-def depuis_texte(message: str) -> str:
-    """Un message écrit dans ROTTA, mis en page sobrement, comme un mail personnel."""
+def depuis_texte(message: str, entete: str = "") -> str:
+    """Un message écrit dans ROTTA, mis en page. `entete` : nom de l'entreprise en haut (newsletter) ; vide : comme un mail personnel."""
     paragraphes = "".join(f'<p style="margin:0 0 16px">{html.escape(p.strip()).replace(chr(10), "<br>")}</p>'
                           for p in re.split(r"\n\s*\n", message.replace("\r", "")) if p.strip())
+    haut = (f'<div style="font-family:Georgia,\'Times New Roman\',serif;font-size:24px;color:#143b2a;padding:0 0 14px;margin:0 0 22px;'
+            f'border-bottom:2px solid #d7c79d">{html.escape(entete)}</div>') if entete else ""
     return ('<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0;background:#ffffff">'
             '<div style="font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.6;color:#222222;max-width:600px;'
-            f'padding:20px">{paragraphes}</div></body></html>')
+            f'padding:20px">{haut}{paragraphes}</div></body></html>')
 
 
 def preparer(page: str, expediteur: str, mention: str = "") -> Prete:
