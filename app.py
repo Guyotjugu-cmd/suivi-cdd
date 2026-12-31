@@ -3040,7 +3040,7 @@ if page == "dossier":
         b.update(valeurs)
         b["v"] += 1
 
-    def aller(b: dict, etape: int) -> None:
+    def a_l_etape(b: dict, etape: int) -> None:
         b["etape"] = etape
 
     def recommencer(b: dict) -> None:
@@ -3137,7 +3137,7 @@ if page == "dossier":
         c2, c1 = st.columns([2, 1])  # sur iPhone, l'action principale vient en premier
         c1.button("Changer d'idée", icon=":material/undo:", width="stretch", key="cp_changer", on_click=recommencer, args=(b,))
         c2.button(f"Choisir les {mot}s", type="primary", icon=":material/arrow_forward:", width="stretch", key="cp_vers_2",
-                  on_click=aller, args=(b, 2), disabled=not pret)
+                  on_click=a_l_etape, args=(b, 2), disabled=not pret)
 
     def tri_contacts(b: dict, liste_c: list[dict], liste_p: list[dict], envois_c: list[dict],
                      non: set[str]) -> tuple[dict[str, dict], list[tuple[str, str]]]:
@@ -3197,9 +3197,9 @@ if page == "dossier":
                     st.text(f"{n_} : {motif}")
         n = len(b["choisis"])
         c2, c1 = st.columns([2, 1])  # sur iPhone, l'action principale vient en premier
-        c1.button("Message", icon=":material/arrow_back:", width="stretch", key="cp_vers_1", on_click=aller, args=(b, 1))
+        c1.button("Message", icon=":material/arrow_back:", width="stretch", key="cp_vers_1", on_click=a_l_etape, args=(b, 1))
         c2.button(f"Continuer avec {pluriel(n, mot)}" if n else f"Cochez au moins un {mot}", type="primary",
-                  icon=":material/arrow_forward:", width="stretch", key="cp_vers_3", on_click=aller, args=(b, 3), disabled=not n)
+                  icon=":material/arrow_forward:", width="stretch", key="cp_vers_3", on_click=a_l_etape, args=(b, 3), disabled=not n)
 
     def etape_envoi(b: dict, possibles: dict[str, dict], camps: list[dict], liste_p: list[dict], reste: int, mot: str) -> None:
         vers = [possibles[i] for i in possibles if i in b["choisis"]]
@@ -3241,7 +3241,7 @@ if page == "dossier":
                        "depuis « Résultats »." if reste else "La limite d'envoi du jour est atteinte, revenez demain.")
         id_c = cp.identifiant(nom, b["genre"], origine_de(b), b["exp"])
         c2, c1 = st.columns([2, 1])  # sur iPhone, l'action principale vient en premier
-        c1.button(f"{mot.capitalize()}s", icon=":material/arrow_back:", width="stretch", key="cp_retour_2", on_click=aller, args=(b, 2))
+        c1.button(f"{mot.capitalize()}s", icon=":material/arrow_back:", width="stretch", key="cp_retour_2", on_click=a_l_etape, args=(b, 2))
         if c2.button(f"Envoyer à {pluriel(len(vers), mot)}", type="primary", icon=":material/send:", width="stretch", key="cp_ok",
                      disabled=not vers or not pretes or not reste):
             fenetre_campagne(b, pretes, vers, id_c, any(c["Id"] == id_c for c in camps))
@@ -3274,7 +3274,7 @@ if page == "dossier":
                 non, reste = etat_mail()
             except courrier.ErreurCourrier as err:
                 st.error(f"La liste des désinscrits n'a pas pu être lue, donc rien ne peut partir. {err}")
-                st.button("Message", icon=":material/arrow_back:", key="cp_vers_1", on_click=aller, args=(b, 1))
+                st.button("Message", icon=":material/arrow_back:", key="cp_vers_1", on_click=a_l_etape, args=(b, 1))
                 return
         possibles, ecartes = tri_contacts(b, liste_c, liste_p, envois_c, non)
         if b["etape"] == 2:
@@ -3282,7 +3282,7 @@ if page == "dossier":
         elif not (C.MAIL_URL and C.MAIL_JETON):
             carte("info", "Boîte mail pas encore reliée", "Le message est prêt. Il reste à relier votre boîte mail à ROTTA pour "
                   "l'envoyer.")
-            st.button(f"{mot.capitalize()}s", icon=":material/arrow_back:", key="cp_retour_2", on_click=aller, args=(b, 2))
+            st.button(f"{mot.capitalize()}s", icon=":material/arrow_back:", key="cp_retour_2", on_click=a_l_etape, args=(b, 2))
         else:
             etape_envoi(b, possibles, camps, liste_p, reste, mot)
 
