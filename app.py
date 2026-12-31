@@ -2646,7 +2646,10 @@ if page == "dossier":
         with st.form(f"client_{id_}", border=False):
             v = {"Nom": st.text_input("Nom du client", avant["Nom"], key=f"cl_nom_{id_}"),
                  "E-mail": st.text_input("E-mail", avant["E-mail"], key=f"cl_mail_{id_}",
-                                         help="C'est à cette adresse que partiront les factures."),
+                                         help="L'adresse principale : factures et newsletters."),
+                 "Autres e-mails": st.text_area("Autres e-mails", avant["Autres e-mails"], key=f"cl_mails_{id_}", height=90,
+                                                placeholder="Une adresse par ligne",
+                                                help="Pour les factures et documents. Les newsletters n'y sont pas envoyées."),
                  "Contact": st.text_input("Personne à contacter", avant["Contact"], key=f"cl_contact_{id_}"),
                  "Téléphone": st.text_input("Téléphone", avant["Téléphone"], key=f"cl_tel_{id_}"),
                  "Adresse": st.text_input("Adresse", avant["Adresse"], key=f"cl_adr_{id_}"),
@@ -2659,10 +2662,15 @@ if page == "dossier":
             return
         v = {k: x.strip() for k, x in v.items()}
         v["SIRET"] = "".join(v["SIRET"].split())
+        autres_m = [a for a in cl.separer(v["Autres e-mails"]) if a.lower() != v["E-mail"].lower()]
+        v["Autres e-mails"] = "\n".join(autres_m)
+        faux = [a for a in autres_m if not cl.email_valide(a)]
         if not v["Nom"]:
             st.error("Écrivez le nom du client.")
+        elif faux:
+            st.error(f"Adresse incorrecte dans « Autres e-mails » : {faux[0]}")
         elif v["E-mail"] and not cl.email_valide(v["E-mail"]):
-            st.error("Cette adresse e-mail semble incorrecte. Mettez une seule adresse.")
+            st.error("L'adresse principale semble incorrecte. Mettez-en une seule, et les autres dans « Autres e-mails ».")
         elif any(sheets.cle(x["Nom"]) == sheets.cle(v["Nom"]) and x["Id"] != id_ for x in connus):
             st.error(f"« {v['Nom']} » a déjà une fiche. Ouvrez-la pour la modifier.")
         else:
@@ -2758,7 +2766,44 @@ if page == "dossier":
         get_dossier.clear()
         st.rerun()
 
-    def choix_copie(f: dict, k: str) -> str:
+    @st.dialog("Ajouter un e-mail")
+    def fenetre_autre_mail(f: dict) -> None:
+        with st.form("form_autre_mail", border=False):
+            adr = st.text_input(f"Autre e-mail de {f['Nom']}", key=f"am_{f['Id']}_{len(cl.adresses(f))}").strip()
+            st.caption("Il sera enregistré dans la fiche du client.")
+            ok = st.form_submit_button("Ajouter", type="primary", icon=":material/add:", width="stretch")
+        if not ok:
+            return
+        if not cl.email_valide(adr):
+            st.error("Cette adresse e-mail semble incorrecte. Mettez une seule adresse.")
+            return
+        if adr.lower() in {a.lower() for a in cl.adresses(f)}:
+            st.error("Cette adresse est déjà dans la fiche.")
+            return
+        champs = {c: f[c] for c in cl.CHAMPS_CLIENT}  # complets : un contact d'Isanet n'a pas encore sa fiche ici
+        try:
+            with st.spinner("Enregistrement…"):
+                cl.enregistrer(registre, nom, f["Id"], {**champs, "Autres e-mails": f"{f['Autres e-mails']}\n{adr}".strip()})
+        except Exception as err:  # noqa: BLE001
+            st.error(f"Enregistrement impossible : {err}")
+            return
+        get_clients.clear()
+        st.rerun()
+
+    def choix_destinataires(f: dict, k: str) -> list[str]:
+        """Adresses de la fiche qui recevront le document, toutes cochées d'office."""
+        connues = cl.adresses(f)
+        if len(connues) == 1:
+            vers = connues
+            st.markdown(f"Envoyer à **{html.escape(connues[0])}**")
+        else:
+            st.markdown("Envoyer à")
+            vers = [a for a in connues if st.checkbox(_sans_md(a), value=True, key=f"env_a_{k}_{a.lower()}")]
+        if st.button("Ajouter un e-mail", icon=":material/add:", key=f"env_plus_{k}"):
+            fenetre_autre_mail(f)
+        return vers
+
+    def choix_copie(f: dict, k: str, vers: list[str]) -> str:
         """Entreprise en copie visible du mail, cochée d'office. Renvoie son adresse, ou "" sans copie."""
         if not st.checkbox("Mettre l'entreprise en copie (CC)", value=True, key=f"env_cc_{k}"):
             return ""
@@ -2772,12 +2817,12 @@ if page == "dossier":
             st.warning(f"L'adresse mail de {ent} " + ("semble incorrecte" if adr else "n'est pas encore enregistrée")
                        + ". Sans elle, le mail partira sans copie.")
             return ""
-        if adr.lower() == f["E-mail"].lower():
+        if adr.lower() in {a.lower() for a in vers}:
             st.warning(f"L'adresse enregistrée pour {ent} est celle du client : aucune copie ne partira. Corrigez-la.")
             return ""
         try:
             autres = [x["Nom"] for x in get_clients(classeur, v_d)[0]
-                      if not x["Supprimée"] and x["E-mail"].lower() == adr.lower()]
+                      if not x["Supprimée"] and adr.lower() in {a.lower() for a in cl.adresses(x)}]
         except Exception:  # noqa: BLE001 - simple contrôle
             autres = []
         if autres:
@@ -2786,20 +2831,31 @@ if page == "dossier":
         return adr
 
     @st.dialog("Envoyer ce mail ?")
-    def fenetre_envoi(f: dict, objet: str, message: str, docs: list[dict], fichiers: list, copie: str) -> None:
+    def fenetre_envoi(f: dict, objet: str, message: str, docs: list[dict], fichiers: list, copie: str,
+                      vers: list[str]) -> None:
         noms_p = [d["nom"] for d in docs] + [x.name for x in fichiers]
-        st.markdown(f"**À :** {html.escape(f['E-mail'])}  \n**Copie (CC) :** {html.escape(copie) or 'aucune'}  \n"
+        st.markdown(f"**À :** {html.escape(', '.join(vers))}  \n**Copie (CC) :** {html.escape(copie) or 'aucune'}  \n"
                     f"**Objet :** {html.escape(objet)}")
         st.markdown("**" + ("Document joint" if len(noms_p) == 1 else "Documents joints") + " :**")
         for n in noms_p:
             st.text(n)
-        st.caption("Un mail envoyé ne peut pas être repris.")
+        st.caption(("Chaque adresse reçoit son propre mail. " + ("La copie part avec le premier. " if copie else "")
+                    if len(vers) > 1 else "") + "Un mail envoyé ne peut pas être repris.")
         c1, c2 = st.columns(2)
         if c1.button("Annuler", width="stretch", key="env_non"):
             st.rerun()
         if not c2.button("Envoyer", type="primary", icon=":material/send:", width="stretch", key="env_oui"):
             return
         ref = ss.setdefault("env_ref", cl.nouvel_id())  # gardée pour un nouvel essai : un seul mail part
+        partis = ss.setdefault("env_partis", {}).setdefault(ref, [])  # déjà reçus lors d'un essai interrompu
+
+        def noter() -> bool:
+            try:
+                cl.noter_envoi(registre, nom, f, ", ".join(partis), objet, noms_p, ref, copie)
+            except Exception:  # noqa: BLE001 - le mail, lui, est bien parti
+                return False
+            get_clients.clear()
+            return True
         try:
             with st.spinner("Envoi du mail…"):
                 pieces = []
@@ -2807,23 +2863,29 @@ if page == "dossier":
                     nom_l, mime_l, contenu_l = drive.lire(C.DRIVE_URL, C.DRIVE_JETON, d["id"])
                     pieces.append((nom_l or d["nom"], mime_l, contenu_l))
                 pieces += [(x.name, x.type, x.getvalue()) for x in fichiers]
-                courrier.envoyer(C.MAIL_URL, C.MAIL_JETON, f["E-mail"], objet, message, pieces, ref, copie)
+                for i, a in enumerate(vers):  # un mail par adresse ; une seule copie, avec le premier
+                    if a not in partis:
+                        courrier.envoyer(C.MAIL_URL, C.MAIL_JETON, a, objet, message, pieces, courrier.reference(ref, a),
+                                         copie if i == 0 else "")
+                        partis.append(a)
         except drive.ErreurDrive as err:
             st.error(f"Le mail n'est pas parti, un document n'a pas pu être lu : {err}")
             return
         except courrier.ErreurCourrier as err:
-            st.error(str(err) + (" Regardez dans les messages envoyés de votre boîte mail avant de recommencer."
-                                 if err.incertain else ""))
+            if partis:
+                noter()
+                reste = [a for a in vers if a not in partis]
+                st.error(f"Mail envoyé à {', '.join(partis)}, mais pas confirmé pour {', '.join(reste)}. {err} Touchez "
+                         "« Envoyer » pour réessayer : ceux qui l'ont reçu ne le recevront pas deux fois.")
+            else:
+                st.error(str(err) + (" Regardez dans les messages envoyés de votre boîte mail avant de recommencer."
+                                     if err.incertain else ""))
             return
         ss.pop("env_ref", None)
+        ss.pop("env_partis", None)
         ss["env_n"] = ss.get("env_n", 0) + 1  # vide le formulaire
-        try:
-            cl.noter_envoi(registre, nom, f, f["E-mail"], objet, noms_p, ref, copie)
-            suite = ""
-        except Exception:  # noqa: BLE001 - le mail, lui, est bien parti
-            suite = " Il n'a pas pu être noté dans l'historique de ROTTA : ne le renvoyez pas."
-        get_clients.clear()
-        ss["mail_ok"] = f"Mail envoyé à {f['Nom']} ({f['E-mail']})" + (f", copie à {copie}" if copie else "") + f".{suite}"  # affiché là où l'on vient d'appuyer
+        suite = "" if noter() else " Il n'a pas pu être noté dans l'historique de ROTTA : ne le renvoyez pas."
+        ss["mail_ok"] = f"Mail envoyé à {f['Nom']} ({', '.join(vers)})" + (f", copie à {copie}" if copie else "") + f".{suite}"  # affiché là où l'on vient d'appuyer
         st.rerun()
 
     def vue_envoi_client(f: dict) -> None:
@@ -2834,7 +2896,7 @@ if page == "dossier":
             carte("info", "Boîte mail pas encore reliée", "Il reste à relier votre boîte mail à ROTTA pour envoyer d'ici. En "
                   "attendant, ouvrez le document dans les Archives, téléchargez-le et partagez-le avec l'app Mail.")
             return
-        if not cl.email_valide(f["E-mail"]):
+        if not cl.adresses(f):
             carte("warning", "Adresse e-mail manquante" if not f["E-mail"] else "Adresse e-mail à corriger",
                   "Touchez « Modifier la fiche » et écrivez l'adresse du client.")
             return
@@ -2856,19 +2918,19 @@ if page == "dossier":
                              format_func=lambda i: par_id[i]["nom"] if i in par_id else "Document retiré")
         fichiers = st.file_uploader("Ajouter un fichier de votre appareil", accept_multiple_files=True, key=f"env_fic_{k}",
                                     type=["pdf", "jpg", "jpeg", "png", "heic", "xlsx", "csv", "docx"])
-        objet = st.text_input("Objet", f"Facture de {nom}", key=f"env_obj_{k}", max_chars=200)
+        vers = choix_destinataires(f, k)
+        objet = st.text_input("Objet", f"Facture de {f['Nom']}"[:200], key=f"env_obj_{k}", max_chars=200)
         message = st.text_area("Message", f"Bonjour,\n\nVeuillez trouver ci-joint la facture de {nom}.\n\nCordialement,\n{nom}",
                                key=f"env_msg_{k}", height=190)
-        copie = choix_copie(f, k)
-        st.caption(f"Le mail partira de votre boîte mail vers {f['E-mail']}.")
+        copie = choix_copie(f, k, vers)
         docs_c = [par_id[choix]] if choix in par_id else []
         if st.button("Vérifier et envoyer", type="primary", icon=":material/send:", width="stretch", key=f"env_ok_{k}",
-                     disabled=not (docs_c or fichiers) or not objet.strip() or not message.strip()):
-            contenu_env = (k, f["E-mail"], copie, objet, message, choix, tuple((x.name, x.size) for x in fichiers or []))
+                     disabled=not vers or not (docs_c or fichiers) or not objet.strip() or not message.strip()):
+            contenu_env = (k, tuple(vers), copie, objet, message, choix, tuple((x.name, x.size) for x in fichiers or []))
             if ss.get("env_pour") != contenu_env:  # un autre mail : nouvelle référence
                 ss["env_pour"] = contenu_env
                 ss.pop("env_ref", None)
-            fenetre_envoi(f, objet, message, docs_c, fichiers or [], copie)
+            fenetre_envoi(f, objet, message, docs_c, fichiers or [], copie, vers)
 
     # ------------------------------------------------------------------ campagnes : newsletter et prospection
     def etat_mail(frais: bool = False) -> tuple[set[str], int]:

@@ -16,7 +16,7 @@ from sheets import cle
 
 ONGLET_CLIENTS = config.PREFIXE_ONGLETS_APP + "Clients"
 ONGLET_ENVOIS = config.PREFIXE_ONGLETS_APP + "Envois"
-CHAMPS_CLIENT = ["Nom", "Contact", "E-mail", "Téléphone", "Adresse", "Forme juridique", "SIRET", "N° TVA", "Notes"]
+CHAMPS_CLIENT = ["Nom", "Contact", "E-mail", "Autres e-mails", "Téléphone", "Adresse", "Forme juridique", "SIRET", "N° TVA", "Notes"]
 PROSPECT = "Prospect"  # valeur de la colonne Type ; vide pour un client
 COLONNES_CLIENT = ["Id", "Entreprise", *CHAMPS_CLIENT, "Supprimée", "Modifié le", "Type", "Origine"]
 COLONNES_ENVOI = ["Id", "Entreprise", "Id client", "Client", "E-mail", "Objet", "Documents", "Envoyé le", "Modifié le", "Campagne",
@@ -40,6 +40,20 @@ def maintenant() -> str:
 def email_valide(s: str) -> bool:
     """Une seule adresse, sans virgule ni retour à la ligne (jamais deux destinataires par erreur)."""
     return bool(re.fullmatch(r"[A-Za-z0-9._%+'\-]+@[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)+", str(s or "")))
+
+
+def separer(s: str) -> list[str]:
+    """Adresses écrites une par ligne, ou séparées par des virgules, points-virgules ou espaces ; sans doublon."""
+    vues: dict[str, str] = {}
+    for a in re.split(r"[\s,;]+", str(s or "")):
+        if a:
+            vues.setdefault(a.lower(), a)
+    return list(vues.values())
+
+
+def adresses(fiche: dict) -> list[str]:
+    """Adresses utilisables d'une fiche, la principale d'abord. Les newsletters ne vont qu'à la principale."""
+    return [a for a in separer(f"{fiche['E-mail']} {fiche.get('Autres e-mails', '')}") if email_valide(a)]
 
 
 # --------------------------------------------------------------------------- Google Sheet
