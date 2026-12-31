@@ -24,10 +24,15 @@ class ErreurCourrier(Exception):
         self.incertain = incertain
 
 
-def envoyer(url: str, jeton: str, a: str, objet: str, message: str, pieces: list[tuple[str, str, bytes]], ref: str) -> None:
-    """`pieces` : (nom, type MIME, contenu). `ref` : la même pour un nouvel essai, le script n'envoie alors qu'une fois."""
+def envoyer(url: str, jeton: str, a: str, objet: str, message: str, pieces: list[tuple[str, str, bytes]], ref: str,
+            cc: str = "") -> None:
+    """`pieces` : (nom, type MIME, contenu). `ref` : la même pour un nouvel essai, le script n'envoie alors qu'une fois.
+    `cc` : adresse en copie visible. L'action change de nom avec une copie : un ancien script, qui l'oublierait sans le
+    dire, refuse alors le mail au lieu de l'envoyer sans copie."""
     if not email_valide(a):
         raise ErreurCourrier("L'adresse e-mail du client semble incorrecte.")
+    if cc and not email_valide(cc):
+        raise ErreurCourrier("L'adresse en copie semble incorrecte.")
     if not objet.strip() or not message.strip():
         raise ErreurCourrier("L'objet et le message ne peuvent pas être vides.")
     if not pieces or any(not c for _, _, c in pieces):
@@ -35,7 +40,8 @@ def envoyer(url: str, jeton: str, a: str, objet: str, message: str, pieces: list
     if sum(len(c) for _, _, c in pieces) > TAILLE_MAX:
         raise ErreurCourrier("Les documents dépassent 18 Mo au total : envoyez-les en plusieurs fois.")
     _appeler(url, {
-        "jeton": jeton, "action": "envoyer", "ref": ref, "a": a, "objet": " ".join(objet.split()), "message": message,
+        "jeton": jeton, "action": "envoyerCopie" if cc else "envoyer", "ref": ref, "a": a, "cc": cc,
+        "objet": " ".join(objet.split()), "message": message,
         "pieces": [{"nom": n, "type": t or "application/octet-stream", "donnees": base64.b64encode(c).decode()}
                    for n, t, c in pieces]})
 
@@ -78,6 +84,7 @@ def _appeler(url: str, charge: dict) -> dict:
                              "(accès « Tout le monde »).", incertain=True) from e
     if rep.get("ok") is not True:
         if rep.get("erreur") == "action inconnue":
-            raise ErreurCourrier("Le script mail est une ancienne version : remplacez-le par le nouveau Mail.gs.")
+            raise ErreurCourrier("Rien n'est parti : le script mail est une ancienne version, remplacez-le par le nouveau Mail.gs."
+                                 + (" Sinon, décochez la copie." if charge.get("cc") else ""))
         raise ErreurCourrier(f"Le mail n'est pas parti : {rep.get('erreur', 'erreur inconnue')}.")
     return rep

@@ -20,7 +20,7 @@ CHAMPS_CLIENT = ["Nom", "Contact", "E-mail", "Téléphone", "Adresse", "Forme ju
 PROSPECT = "Prospect"  # valeur de la colonne Type ; vide pour un client
 COLONNES_CLIENT = ["Id", "Entreprise", *CHAMPS_CLIENT, "Supprimée", "Modifié le", "Type", "Origine"]
 COLONNES_ENVOI = ["Id", "Entreprise", "Id client", "Client", "E-mail", "Objet", "Documents", "Envoyé le", "Modifié le", "Campagne",
-                  "État", "Suivi"]
+                  "État", "Suivi", "Copie à"]
 
 # Champ de la fiche entreprise -> champ de la fiche client (les autres informations reprises vont dans les notes)
 DEPUIS_FICHE = {"Dirigeant": "Contact", "E-mail": "E-mail", "Téléphone": "Téléphone", "Adresse": "Adresse",
@@ -64,10 +64,11 @@ def supprimer(reg: Registre, entreprise: str, fiche: dict) -> None:
 
 
 def noter_envoi(reg: Registre, entreprise: str, fiche: dict, email: str, objet: str, documents: list[str],
-                ref: str) -> None:
+                ref: str, copie: str = "") -> None:
     reg.ecrire(ONGLET_ENVOIS, COLONNES_ENVOI, lambda l: texte(l.get("Id")), [{
         "Id": ref, "Entreprise": config.canonique(entreprise), "Id client": fiche["Id"], "Client": fiche["Nom"],
-        "E-mail": email, "Objet": objet, "Documents": "\n".join(documents), "Envoyé le": maintenant()}])
+        "E-mail": email, "Objet": objet, "Documents": "\n".join(documents), "Envoyé le": maintenant(),
+        "Copie à": copie}])
 
 
 def _identite(l: dict) -> str:
