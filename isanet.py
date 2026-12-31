@@ -106,8 +106,9 @@ def _lignes(grille: list[list], champs: dict, requis: set) -> list[dict] | None:
                 brut = {c: (l[j] if j < len(l) else None) for c, j in cols.items()}
                 if all(vide(v) for v in brut.values()):
                     continue
+                # une colonne absente de l'export reste vide : les calculs s'attendent à toutes les trouver
                 out.append({c: en_date(v) if c in DATES else nombre(v) if c in NOMBRES else texte(v)
-                            for c, v in brut.items()}
+                            for c, v in ({c: None for c in champs} | brut).items()}
                            | {"_douteux": [c for c, v in brut.items() if not vide(v) and (
                                (c in DATES and en_date(v) is None) or (c in NOMBRES and nombre(v) is None))]})
             return out
