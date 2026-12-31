@@ -14,12 +14,13 @@ from dataclasses import dataclass, field
 
 import css_inline
 
+MARQUE_MENTION = "<!--mention-->"  # où écrire la mention légale dans une page faite par ROTTA
 LIEN = "{{unsubscribe_url}}"  # remplacé par le script mail, un lien différent pour chaque client
 TAILLE_FICHIER = 8 * 1024 * 1024
 # Gmail coupe un message au-delà de 102 Ko : le lien de désinscription, tout en bas, ne serait plus visible.
 TAILLE_CORPS = 95 * 1024
 
-_IMAGE = re.compile(r"""(<img\b[^>]*?\bsrc\s*=\s*)(["'])data:(image/(?:png|jpeg|jpg|gif));base64,([A-Za-z0-9+/=\s]+)\2""", re.I)
+IMAGE = re.compile(r"""(<img\b[^>]*?\bsrc\s*=\s*)(["'])data:(image/(?:png|jpeg|jpg|gif));base64,([A-Za-z0-9+/=\s]+)\2""", re.I)
 _CROCHETS = re.compile(r"\[[^\[\]<>{}]{3,60}\]")
 _INTERDIT = re.compile(r"<\s*(script|iframe|object|embed|form|base)\b|[\s/\"']on[a-z]+\s*=|javascript:", re.I)
 
@@ -88,7 +89,7 @@ def en_texte(page: str) -> str:
 
 
 def depuis_texte(message: str, entete: str = "") -> str:
-    """Un message écrit dans ROTTA, mis en page. `entete` : nom de l'entreprise en haut (newsletter) ; vide : comme un mail personnel."""
+    """Message des campagnes d'avant la mise en page (voir modele_mail.py), gardé pour pouvoir les continuer. `entete` : nom de l'entreprise en haut (newsletter) ; vide : comme un mail personnel."""
     paragraphes = "".join(f'<p style="margin:0 0 16px">{html.escape(p.strip()).replace(chr(10), "<br>")}</p>'
                           for p in re.split(r"\n\s*\n", message.replace("\r", "")) if p.strip())
     haut = (f'<div style="font-family:Georgia,\'Times New Roman\',serif;font-size:24px;color:#143b2a;padding:0 0 14px;margin:0 0 22px;'
@@ -103,6 +104,9 @@ def preparer(page: str, expediteur: str, mention: str = "") -> Prete:
     """Page prête à partir, `mention` ajoutée tout en bas. Lève ErreurNewsletter tant qu'il reste quelque chose à compléter."""
     if reste := a_completer(page):
         raise ErreurNewsletter("Il reste à compléter : " + ", ".join(reste))
+    if MARQUE_MENTION in page:
+        page = page.replace(MARQUE_MENTION, html.escape(mention) + "<br>" if mention else "")
+        mention = ""
     lien = "" if LIEN in page else f'<a href="{LIEN}" style="color:#666">Se désinscrire</a>'  # toujours un moyen de refuser
     if lien or mention:
         pied = ('<p style="font-family:Arial,sans-serif;font-size:12px;line-height:1.5;color:#666;text-align:center;padding:16px">'
@@ -124,7 +128,7 @@ def preparer(page: str, expediteur: str, mention: str = "") -> Prete:
         images[cid] = (cid, m[3].lower().replace("jpg", "jpeg"), donnees)
         return f"{m[1]}{m[2]}cid:{cid}{m[2]}"
 
-    page = _IMAGE.sub(joindre, page)
+    page = IMAGE.sub(joindre, page)
     if "data:image/" in page:
         raise ErreurNewsletter("Une image est dans un format que les messageries n'affichent pas. Utilisez PNG ou JPEG.")
     texte = en_texte(page)
