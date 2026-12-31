@@ -22,7 +22,7 @@ function doPost(e) {
     Utilities.sleep(1000);
     return reponse({ ok: false, erreur: 'jeton refusé (vérifiez MAIL_JETON)' });
   }
-  const actions = { envoyer: envoyer, newsletter: newsletter, desinscrits: desinscrits, desinscrire: retirer };
+  const actions = { envoyer: envoyer, envoyerCopie: envoyer, newsletter: newsletter, desinscrits: desinscrits, desinscrire: retirer };
   if (!Object.prototype.hasOwnProperty.call(actions, req.action)) return reponse({ ok: false, erreur: 'action inconnue' });
   const verrou = LockService.getScriptLock();
   try {
@@ -144,6 +144,8 @@ function newsletter(req) {
 function envoyer(req) {
   const a = String(req.a || '');
   if (!ADRESSE.test(a)) return { ok: false, erreur: 'adresse invalide' };
+  const cc = String(req.cc || ''); // copie visible à l'entreprise qui émet la facture
+  if (cc && !ADRESSE.test(cc)) return { ok: false, erreur: 'adresse en copie invalide' };
   const ref = String(req.ref || '');
   if (!/^[a-f0-9]{8,40}$/.test(ref)) return { ok: false, erreur: 'référence invalide' };
   const cache = CacheService.getScriptCache();
@@ -158,9 +160,10 @@ function envoyer(req) {
   });
   if (!pieces.length) return { ok: false, erreur: 'aucun document' };
   if (total > TAILLE_MAX) return { ok: false, erreur: 'documents trop volumineux' };
-  if (MailApp.getRemainingDailyQuota() < 1) return { ok: false, erreur: 'limite Google du jour atteinte, réessayez demain' };
+  if (MailApp.getRemainingDailyQuota() < (cc ? 2 : 1)) return { ok: false, erreur: 'limite Google du jour atteinte, réessayez demain' };
 
   MailApp.sendEmail({
+    ...(cc ? { cc: cc } : {}),
     to: a,
     subject: String(req.objet || '').replace(/[\r\n]+/g, ' ').slice(0, 200),
     body: String(req.message || '').slice(0, 20000),
