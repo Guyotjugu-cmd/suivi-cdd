@@ -72,6 +72,10 @@ COTISATIONS_SHEET = _reglage("COTISATIONS_SHEET_URL")
 DRIVE_URL = _reglage("DRIVE_URL", "")
 DRIVE_JETON = _reglage("DRIVE_JETON", "")
 
+# Envoi de mails aux clients : adresse et jeton du second script Apps Script (mail_script/Mail.gs).
+MAIL_URL = _reglage("MAIL_URL", "")
+MAIL_JETON = _reglage("MAIL_JETON", "")
+
 # Déconnexion automatique après ce nombre de minutes sans activité.
 DELAI_INACTIVITE_MIN = int(_reglage("DELAI_INACTIVITE_MIN", "30") or 30)
 # « Rester connecté sur cet appareil » : durée de validité, prolongée à chaque visite.

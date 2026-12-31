@@ -10,6 +10,7 @@ import hmac
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import re
 import time
 import html
 from datetime import date
@@ -47,6 +48,11 @@ import indicateurs as ind
 import logos
 import coins as coins_ui
 import bulletins as bu
+import clients as cl
+import courrier
+import newsletter as nl
+import campagnes as cp
+import idees
 import tri
 import cotisations as co
 import dossier as dc
@@ -131,6 +137,17 @@ st.markdown(
         margin-right: 5px; flex: none; }
     .jauge { height: 6px; border-radius: 3px; background: #E9E8EC; margin-top: 0.5rem; max-width: 170px; overflow: hidden; }
     .jauge i { display: block; height: 100%; background: var(--or); }
+    .etapes { display: flex; gap: 0.5rem; list-style: none; margin: 0.2rem 0 0.6rem !important; padding: 0 !important; }
+    .etapes li { flex: 1; margin: 0 !important; padding: 0.55rem 0 0; border-top: 3px solid var(--trait); color: var(--gris); font-size: 0.95rem; }
+    .etapes li b { margin-right: 0.4rem; }
+    .etapes li.faite { border-color: var(--nuit); }
+    .etapes li.ici { border-color: var(--or); color: var(--nuit); font-weight: 700; }
+    .st-key-carte_cocher [data-testid="stCheckbox"] label { min-height: 44px; width: 100%; padding: 0.35rem 0; }
+    .contact { background: #FFFFFF; border: 1px solid var(--trait); border-radius: 16px; padding: 1.1rem 1.2rem; }
+    .contact h3 { margin: 0 0 0.9rem; padding: 0; font-size: 1.35rem; font-weight: 700; color: var(--nuit); }
+    .contact dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 0.9rem 1.5rem; margin: 0 !important; padding: 0 !important; }
+    .contact dt { margin: 0 !important; padding: 0 !important; font-weight: 400; font-size: 0.92rem; color: var(--gris); }
+    .contact dd { margin: 0.1rem 0 0 !important; padding: 0 !important; font-weight: 500; color: var(--nuit); overflow-wrap: anywhere; }
     [class*="st-key-rang_"] [data-testid="stElementContainer"]:has(.stButton) { position: absolute; inset: 0; width: 100% !important;
         height: 100% !important; }
     [class*="st-key-rang_"] .stButton, [class*="st-key-rang_"] .stButton > div { height: 100%; width: 100%; }
@@ -229,7 +246,12 @@ st.markdown(
             flex: 1 1 100% !important; }
         [data-testid="stMainBlockContainer"] { padding: 0.6rem 1.1rem 10rem !important; }
         .st-key-nav { padding-left: 2px; padding-right: 2px; }
+        /* Clients : les quatre pages en carré, deux par ligne */
+        .st-key-clients_partie button { flex: 1 1 45% !important; min-height: 44px; }
         .st-key-nav button p { font-size: clamp(0.65rem, 3vw, 0.75rem) !important; overflow: visible; text-overflow: clip; }
+        /* Sept onglets : chacun prend la largeur de son nom, sinon « Documents » déborde sur son voisin */
+        .st-key-nav [data-testid="stColumn"] { flex: 1 1 auto !important; min-width: 44px !important; }
+        .st-key-nav button [data-testid="stIconMaterial"] { width: 42px !important; min-width: 42px; }
         .affiche .droite { text-align: left; }
         .st-key-tete [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; }
         .st-key-tete [data-testid="stColumn"] { min-width: 0 !important; width: auto !important; flex: 1 1 0 !important; }
@@ -919,6 +941,7 @@ PAGES = [
     ("saisie", "Saisie", ":material/edit_note:"),
     ("dash", "Salaires", ":material/payments:"),
     ("docs", "Documents", ":material/upload_file:"),
+    ("clients", "Clients", ":material/contacts:"),
     ("archives", "Classeur", ":material/folder_managed:"),
     ("ia", "Assistant", ":material/smart_toy:"),
 ]
@@ -946,15 +969,16 @@ def _choisir(champ: str, cle_widget: str) -> None:
         ss[champ] = ss[cle_widget]
 
 
-def barre_contexte() -> None:
+def barre_contexte(mois: bool = True) -> None:
     """Choix de l'entreprise et du mois, en haut de chaque onglet."""
     with st.container(key="contexte"):
-        c1, c2 = st.columns([3, 2])
+        c1, c2 = st.columns([3, 2]) if mois else (st.container(), None)
         k_ent, k_mois = f"ctx_ent_{onglet}_{nom}", f"ctx_mois_{onglet}"
         c1.selectbox("Entreprise", noms, index=noms.index(nom), key=k_ent, on_change=_choisir,
                      args=("entreprise", k_ent))
-        c2.selectbox("Mois de l'activité", onglets, index=onglets.index(onglet), key=k_mois, on_change=_choisir,
-                     args=("onglet", k_mois))
+        if mois:
+            c2.selectbox("Mois de l'activité", onglets, index=onglets.index(onglet), key=k_mois, on_change=_choisir,
+                         args=("onglet", k_mois))
 
 
 def pluriel(n: int, mot: str) -> str:
@@ -975,6 +999,27 @@ JOURS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"
 MOIS_COURTS = ["JANV", "FÉVR", "MARS", "AVR", "MAI", "JUIN", "JUIL", "AOÛT", "SEPT", "OCT", "NOV", "DÉC"]
 auj = date.today()
 AUJOURDHUI = f"{JOURS[auj.weekday()]} {auj.day}{'er' if auj.day == 1 else ''} {sheets.MOIS[auj.month - 1]}"
+
+
+@st.cache_data(ttl=300, show_spinner="Lecture des clients…")
+def get_clients(_classeur: sheets.Classeur, version: int) -> tuple[list[dict], list[dict]]:
+    return cl.charger(dc.Registre(_classeur.tableur))
+
+
+@st.cache_data(ttl=300, show_spinner="Lecture des campagnes…")
+def get_campagnes(_classeur: sheets.Classeur, version: int) -> list[dict]:
+    return cp.charger(dc.Registre(_classeur.tableur))
+
+
+def _sans_md(s: str) -> str:
+    """Texte affiché tel quel dans un libellé, où Streamlit lit le Markdown."""
+    s = re.sub(r"([\\`*_{}\[\]()#+\-.!~$:<>|])", r"\\\1", s)
+    return s.replace("@", "\u2060@")  # signe invisible : sinon l'adresse devient un lien qui ouvre l'app Mail
+
+
+def _jour_fr(s: str) -> str:
+    """« 2026-12-29 18:54 » → « le 29/12/2026 »."""
+    return f"le {s[8:10]}/{s[5:7]}/{s[:4]}" if len(s) >= 10 else ""
 
 
 def donnees_mois(tabs: dict) -> pd.DataFrame:
@@ -2594,12 +2639,12 @@ if page == "archives":
 
 
 
-# --------------------------------------------------------------------------- dossier comptable
+# --------------------------------------------------------------------------- dossier comptable, et onglet Clients
 if page != "dossier" or ss.get("dossier_partie") != "fiche":
     ss.pop("fiche_modif", None)  # en revenant, on retrouve la fiche à consulter, pas le formulaire
-if page == "dossier":
-    entete("Dossier comptable", AUJOURDHUI)
-    barre_contexte()
+if page in ("dossier", "clients"):
+    entete("Clients" if page == "clients" else "Dossier comptable", AUJOURDHUI)
+    barre_contexte(mois=page == "dossier")
     # place réservée : quand le message disparaît, la page ne se décale pas (sinon les volets ouverts se referment)
     zone_msg = st.empty()
     if msg := ss.pop("dossier_ok", None):
@@ -2610,16 +2655,920 @@ if page == "dossier":
         fiches_d, saisies_d = get_dossier(classeur, v_d)
         toutes_isa = get_ventes(classeur, v_d)
     except Exception as err:  # noqa: BLE001
-        st.error(f"Lecture du dossier comptable impossible : {err}")
+        st.error(f"Lecture {'des clients' if page == 'clients' else 'du dossier comptable'} impossible : {err}")
         st.stop()
     fiche_d = dc.fiche_de(fiches_d, nom)
     ventes_e, articles_e, ecr_v, ecr_b, devis_e, fiches_e, imports_e = (isa.de(x, nom) for x in toutes_isa)
     registre = dc.Registre(classeur.tableur)
-    ss.setdefault("dossier_partie", "factures")  # peut aussi être choisi par un bouton de l'accueil
-    partie = st.segmented_control(
-        "Partie", ["factures", "tva", "ventes", "fiche", "envoi"], key="dossier_partie",
-        format_func={"factures": ":material/receipt_long: Factures du mois", "tva": ":material/percent: TVA des achats", "ventes": ":material/trending_up: Ventes Isanet", "fiche": ":material/domain: Fiche entreprise",
-                     "envoi": ":material/outbox: Contrôle et envoi"}.get) or "factures"
+    if vers := ss.pop("clients_vers", None):  # le choix de la page se change avant l'affichage des boutons
+        ss["clients_partie"] = vers
+    if ss.get("dossier_partie") in ("clients", "campagnes"):  # anciennes pages, passées dans l'onglet Clients
+        del ss["dossier_partie"]
+    if page == "clients":
+        ss.setdefault("clients_partie", "clients")
+        partie = st.segmented_control(
+            "Partie", ["clients", "nouvelle", "resultats", "prospects"], key="clients_partie", required=True,
+            label_visibility="collapsed", width="stretch", format_func={
+                "clients": ":material/contacts: Fiches", "nouvelle": ":material/campaign: Campagne",
+                "resultats": ":material/bar_chart: Résultats", "prospects": ":material/person_search: Prospects"}.get)
+    else:
+        ss.setdefault("dossier_partie", "factures")  # peut aussi être choisi par un bouton de l'accueil
+        partie = st.segmented_control(
+            "Partie", ["factures", "tva", "ventes", "fiche", "envoi"], key="dossier_partie",
+            format_func={"factures": ":material/receipt_long: Factures du mois", "tva": ":material/percent: TVA des achats",
+                         "ventes": ":material/trending_up: Ventes Isanet", "fiche": f":material/domain: Coordonnées de {nom}",
+                         "envoi": ":material/outbox: Contrôle et envoi"}.get) or "factures"
+
+    def clients_modifies(message: str) -> None:
+        get_clients.clear()
+        ss["dossier_ok"] = message
+        st.rerun()
+
+    @st.dialog("Fiche client")
+    def fenetre_client(f: dict | None, connus: list[dict]) -> None:
+        avant = f or {c: "" for c in cl.CHAMPS_CLIENT}
+        id_ = f["Id"] if f else "nouveau"
+        with st.form(f"client_{id_}", border=False):
+            v = {"Nom": st.text_input("Nom du client", avant["Nom"], key=f"cl_nom_{id_}"),
+                 "E-mail": st.text_input("E-mail", avant["E-mail"], key=f"cl_mail_{id_}",
+                                         help="L'adresse principale : factures et newsletters."),
+                 "Autres e-mails": st.text_area("Autres e-mails", avant["Autres e-mails"], key=f"cl_mails_{id_}", height=90,
+                                                placeholder="Une adresse par ligne",
+                                                help="Pour les factures et documents. Les newsletters n'y sont pas envoyées."),
+                 "Contact": st.text_input("Personne à contacter", avant["Contact"], key=f"cl_contact_{id_}"),
+                 "Téléphone": st.text_input("Téléphone", avant["Téléphone"], key=f"cl_tel_{id_}"),
+                 "Adresse": st.text_input("Adresse", avant["Adresse"], key=f"cl_adr_{id_}"),
+                 "Forme juridique": st.text_input("Forme juridique", avant["Forme juridique"], key=f"cl_forme_{id_}"),
+                 "SIRET": st.text_input("SIRET", avant["SIRET"], key=f"cl_siret_{id_}"),
+                 "N° TVA": st.text_input("N° TVA", avant["N° TVA"], key=f"cl_tva_{id_}"),
+                 "Notes": st.text_area("Notes", avant["Notes"], key=f"cl_notes_{id_}")}
+            ok = st.form_submit_button("Enregistrer la fiche", type="primary", icon=":material/save:", width="stretch")
+        if not ok:
+            return
+        v = {k: x.strip() for k, x in v.items()}
+        v["SIRET"] = "".join(v["SIRET"].split())
+        autres_m = [a for a in cl.separer(v["Autres e-mails"]) if a.lower() != v["E-mail"].lower()]
+        v["Autres e-mails"] = "\n".join(autres_m)
+        faux = [a for a in autres_m if not cl.email_valide(a)]
+        if not v["Nom"]:
+            st.error("Écrivez le nom du client.")
+        elif faux:
+            st.error(f"Adresse incorrecte dans « Autres e-mails » : {faux[0]}")
+        elif v["E-mail"] and not cl.email_valide(v["E-mail"]):
+            st.error("L'adresse principale semble incorrecte. Mettez-en une seule, et les autres dans « Autres e-mails ».")
+        elif any(sheets.cle(x["Nom"]) == sheets.cle(v["Nom"]) and x["Id"] != id_ for x in connus):
+            st.error(f"« {v['Nom']} » a déjà une fiche. Ouvrez-la pour la modifier.")
+        else:
+            id_final = id_ if f else cl.nouvel_id()
+            try:
+                with st.spinner("Enregistrement…"):
+                    cl.enregistrer(registre, nom, id_final, v)
+            except Exception as err:  # noqa: BLE001
+                st.error(f"Enregistrement impossible : {err}")
+            else:
+                ss["client_ouvert"] = (nom, id_final)
+                clients_modifies(f"Fiche de {v['Nom']} enregistrée.")
+
+    @st.dialog("Supprimer cette fiche client ?")
+    def fenetre_suppr_client(f: dict) -> None:
+        st.markdown(f"**{html.escape(f['Nom'])}**")
+        st.write("La fiche ne s'affichera plus dans ROTTA. Les documents ne sont pas touchés.")
+        c1, c2 = st.columns(2)
+        if c1.button("Annuler", width="stretch", key="cl_sup_non"):
+            st.rerun()
+        if c2.button("Supprimer", type="primary", icon=":material/delete:", width="stretch", key="cl_sup_oui"):
+            try:
+                cl.supprimer(registre, nom, f)
+            except Exception as err:  # noqa: BLE001
+                st.error(f"Suppression impossible : {err}")
+            else:
+                ss.pop("client_ouvert", None)
+                clients_modifies(f"Fiche de {f['Nom']} supprimée.")
+
+    @st.dialog("Déplacer vers une fiche client")
+    def fenetre_reprendre_fiche() -> None:
+        """Coordonnées d'un client saisies par erreur dans la fiche de l'entreprise."""
+        remplies = [c for c in dc.CHAMPS_FICHE if fiche_d[c]]
+        client = st.text_input("Nom du client", key="rep_nom", placeholder="Nom de l'entreprise cliente").strip()
+        choisis = st.multiselect("Informations à déplacer", remplies, key="rep_champs",
+                                 default=[c for c in remplies if c not in cl.PAS_D_OFFICE],
+                                 format_func=lambda c: f"{c} : {fiche_d[c][:40]}", placeholder="Choisissez…")
+        st.caption(f"Elles seront écrites dans la fiche du client, puis retirées des coordonnées de {nom}. "
+                   f"Enlevez de la liste ce qui appartient vraiment à {nom}.")
+        c1, c2 = st.columns(2)
+        copier = c1.button("Copier seulement", width="stretch", key="rep_copier", disabled=not choisis)
+        deplacer = c2.button("Déplacer", type="primary", icon=":material/move_item:", width="stretch", key="rep_ok",
+                             disabled=not choisis)
+        if not (copier or deplacer):
+            return
+        if not client:
+            st.error("Écrivez le nom du client.")
+            return
+        try:
+            with st.spinner("Enregistrement…"):
+                actuelle = dc.fiche_de(registre.fiches(), nom)  # relue : jamais une version ancienne
+                if any(actuelle[c] != fiche_d[c] for c in choisis):
+                    st.error("La fiche a changé entre-temps. Touchez « Actualiser » sur l'Accueil, puis recommencez.")
+                    return
+                existantes, _ = cl.charger(registre)
+                if any(sheets.cle(x["Nom"]) == sheets.cle(client)
+                       for x in cl.de(existantes, nom, fiches_e, isa.contacts(ventes_e))):
+                    st.error(f"« {client} » a déjà une fiche dans les clients de {nom}.")
+                    return
+                id_final = cl.nouvel_id()
+                cl.enregistrer(registre, nom, id_final, {**cl.depuis_fiche(actuelle, choisis), "Nom": client})
+                get_clients.clear()
+                if deplacer:  # seulement une fois la fiche client écrite
+                    registre.enregistrer_fiche(nom, {c: "" for c in choisis})
+        except Exception as err:  # noqa: BLE001
+            st.error(f"Tout n'a pas pu être enregistré : {err}. Rien n'est perdu, vérifiez les deux pages.")
+            return
+        get_dossier.clear()
+        ss["dossier_version"] += 1
+        ss.pop("fiche_modif", None)
+        ss["client_ouvert"] = (nom, id_final)
+        aller("clients", clients_vers="clients")
+        clients_modifies(f"Fiche de {client} créée"
+                         + (f", et retirée des coordonnées de {nom}." if deplacer else "."))
+
+    @st.dialog("Adresse mail de l'entreprise")
+    def fenetre_mail_entreprise(ent: str, actuelle: str) -> None:
+        with st.form("form_mail_ent", border=False):
+            adr = st.text_input(f"E-mail de {ent}", actuelle, key=f"cc_adr_{sheets.cle(ent)}").strip()
+            st.caption(f"Elle sera enregistrée dans les coordonnées de {ent}.")
+            ok = st.form_submit_button("Enregistrer", type="primary", icon=":material/save:", width="stretch")
+        if not ok:
+            return
+        if not cl.email_valide(adr):
+            st.error("Cette adresse e-mail semble incorrecte. Mettez une seule adresse.")
+            return
+        try:
+            with st.spinner("Enregistrement…"):
+                registre.enregistrer_fiche(ent, {"E-mail": adr})
+        except Exception as err:  # noqa: BLE001
+            st.error(f"Enregistrement impossible : {err}")
+            return
+        get_dossier.clear()
+        st.rerun()
+
+    @st.dialog("Ajouter un e-mail")
+    def fenetre_autre_mail(f: dict) -> None:
+        with st.form("form_autre_mail", border=False):
+            adr = st.text_input(f"Autre e-mail de {f['Nom']}", key=f"am_{f['Id']}_{len(cl.adresses(f))}").strip()
+            st.caption("Il sera enregistré dans la fiche du client.")
+            ok = st.form_submit_button("Ajouter", type="primary", icon=":material/add:", width="stretch")
+        if not ok:
+            return
+        if not cl.email_valide(adr):
+            st.error("Cette adresse e-mail semble incorrecte. Mettez une seule adresse.")
+            return
+        if adr.lower() in {a.lower() for a in cl.adresses(f)}:
+            st.error("Cette adresse est déjà dans la fiche.")
+            return
+        champs = {c: f[c] for c in cl.CHAMPS_CLIENT}  # complets : un contact d'Isanet n'a pas encore sa fiche ici
+        try:
+            with st.spinner("Enregistrement…"):
+                cl.enregistrer(registre, nom, f["Id"], {**champs, "Autres e-mails": f"{f['Autres e-mails']}\n{adr}".strip()})
+        except Exception as err:  # noqa: BLE001
+            st.error(f"Enregistrement impossible : {err}")
+            return
+        get_clients.clear()
+        st.rerun()
+
+    def choix_destinataires(f: dict, k: str) -> list[str]:
+        """Adresses de la fiche qui recevront le document, toutes cochées d'office."""
+        connues = cl.adresses(f)
+        if len(connues) == 1:
+            vers = connues
+            st.markdown(f"Envoyer à **{html.escape(connues[0])}**")
+        else:
+            st.markdown("Envoyer à")
+            vers = [a for a in connues if st.checkbox(_sans_md(a), value=True, key=f"env_a_{k}_{a.lower()}")]
+        if st.button("Ajouter un e-mail", icon=":material/add:", key=f"env_plus_{k}"):
+            fenetre_autre_mail(f)
+        return vers
+
+    def choix_copie(f: dict, k: str, vers: list[str]) -> str:
+        """Entreprise en copie visible du mail, cochée d'office. Renvoie son adresse, ou "" sans copie."""
+        if not st.checkbox("Mettre l'entreprise en copie (CC)", value=True, key=f"env_cc_{k}"):
+            return ""
+        g, d_ = st.columns([3, 2], vertical_alignment="bottom")
+        ent = g.selectbox("Entreprise en copie", noms, index=noms.index(nom), key=f"env_cc_ent_{k}")
+        adr = dc.fiche_de(fiches_d, ent)["E-mail"]
+        if d_.button("Modifier son adresse" if adr else "Ajouter son adresse", icon=":material/alternate_email:",
+                     width="stretch", key=f"env_cc_adr_{k}"):
+            fenetre_mail_entreprise(ent, adr)
+        if not cl.email_valide(adr):
+            st.warning(f"L'adresse mail de {ent} " + ("semble incorrecte" if adr else "n'est pas encore enregistrée")
+                       + ". Sans elle, le mail partira sans copie.")
+            return ""
+        if adr.lower() in {a.lower() for a in vers}:
+            st.warning(f"L'adresse enregistrée pour {ent} est celle du client : aucune copie ne partira. Corrigez-la.")
+            return ""
+        try:
+            autres = [x["Nom"] for x in get_clients(classeur, v_d)[0]
+                      if not x["Supprimée"] and adr.lower() in {a.lower() for a in cl.adresses(x)}]
+        except Exception:  # noqa: BLE001 - simple contrôle
+            autres = []
+        if autres:
+            st.warning(f"{adr} est aussi l'adresse du client {autres[0]}. Vérifiez que c'est bien celle de {ent}.")
+        st.caption(f"{ent} recevra une copie à {adr}. Le client verra cette adresse.")
+        return adr
+
+    @st.dialog("Envoyer ce mail ?")
+    def fenetre_envoi(f: dict, objet: str, message: str, docs: list[dict], fichiers: list, copie: str,
+                      vers: list[str]) -> None:
+        noms_p = [d["nom"] for d in docs] + [x.name for x in fichiers]
+        st.markdown(f"**À :** {html.escape(', '.join(vers))}  \n**Copie (CC) :** {html.escape(copie) or 'aucune'}  \n"
+                    f"**Objet :** {html.escape(objet)}")
+        st.markdown("**" + ("Document joint" if len(noms_p) == 1 else "Documents joints") + " :**")
+        for n in noms_p:
+            st.text(n)
+        st.caption(("Chaque adresse reçoit son propre mail. " + ("La copie part avec le premier. " if copie else "")
+                    if len(vers) > 1 else "") + "Un mail envoyé ne peut pas être repris.")
+        c1, c2 = st.columns(2)
+        if c1.button("Annuler", width="stretch", key="env_non"):
+            st.rerun()
+        if not c2.button("Envoyer", type="primary", icon=":material/send:", width="stretch", key="env_oui"):
+            return
+        ref = ss.setdefault("env_ref", cl.nouvel_id())  # gardée pour un nouvel essai : un seul mail part
+        partis = ss.setdefault("env_partis", {}).setdefault(ref, [])  # déjà reçus lors d'un essai interrompu
+
+        def noter() -> bool:
+            try:
+                cl.noter_envoi(registre, nom, f, ", ".join(partis), objet, noms_p, ref, copie)
+            except Exception:  # noqa: BLE001 - le mail, lui, est bien parti
+                return False
+            get_clients.clear()
+            return True
+        try:
+            with st.spinner("Envoi du mail…"):
+                pieces = []
+                for d in docs:
+                    nom_l, mime_l, contenu_l = drive.lire(C.DRIVE_URL, C.DRIVE_JETON, d["id"])
+                    pieces.append((nom_l or d["nom"], mime_l, contenu_l))
+                pieces += [(x.name, x.type, x.getvalue()) for x in fichiers]
+                for i, a in enumerate(vers):  # un mail par adresse ; une seule copie, avec le premier
+                    if a not in partis:
+                        courrier.envoyer(C.MAIL_URL, C.MAIL_JETON, a, objet, message, pieces, courrier.reference(ref, a),
+                                         copie if i == 0 else "")
+                        partis.append(a)
+        except drive.ErreurDrive as err:
+            st.error(f"Le mail n'est pas parti, un document n'a pas pu être lu : {err}")
+            return
+        except courrier.ErreurCourrier as err:
+            if partis:
+                noter()
+                reste = [a for a in vers if a not in partis]
+                st.error(f"Mail envoyé à {', '.join(partis)}, mais pas confirmé pour {', '.join(reste)}. {err} Touchez "
+                         "« Envoyer » pour réessayer : ceux qui l'ont reçu ne le recevront pas deux fois.")
+            else:
+                st.error(str(err) + (" Regardez dans les messages envoyés de votre boîte mail avant de recommencer."
+                                     if err.incertain else ""))
+            return
+        ss.pop("env_ref", None)
+        ss.pop("env_partis", None)
+        ss["env_n"] = ss.get("env_n", 0) + 1  # vide le formulaire
+        suite = "" if noter() else " Il n'a pas pu être noté dans l'historique de ROTTA : ne le renvoyez pas."
+        ss["mail_ok"] = f"Mail envoyé à {f['Nom']} ({', '.join(vers)})" + (f", copie à {copie}" if copie else "") + f".{suite}"  # affiché là où l'on vient d'appuyer
+        st.rerun()
+
+    def vue_envoi_client(f: dict) -> None:
+        section("Envoyer un document par mail")
+        if msg_m := ss.pop("mail_ok", None):
+            st.success(msg_m, icon=":material/check_circle:")
+        if not (C.MAIL_URL and C.MAIL_JETON):
+            carte("info", "Boîte mail pas encore reliée", "Il reste à relier votre boîte mail à ROTTA pour envoyer d'ici. En "
+                  "attendant, ouvrez le document dans les Archives, téléchargez-le et partagez-le avec l'app Mail.")
+            return
+        if not cl.adresses(f):
+            carte("warning", "Adresse e-mail manquante" if not f["E-mail"] else "Adresse e-mail à corriger",
+                  "Touchez « Modifier la fiche » et écrivez l'adresse du client.")
+            return
+        docs = []
+        if C.DRIVE_URL and C.DRIVE_JETON:
+            try:
+                with st.spinner("Lecture des archives…"):  # jamais les documents des salariés
+                    docs = [d for d in lu_vite("docs", nom).get("fichiers", [])
+                            if d.get("id") and d.get("axe", "factures") != "salaries"]
+            except drive.ErreurDrive as err:
+                st.warning(f"{err} Vous pouvez joindre un fichier de votre appareil.")
+        k_c = sheets.cle(f["Nom"])
+        docs.sort(key=lambda d: str(d.get("date", "")), reverse=True)
+        docs.sort(key=lambda d: k_c not in sheets.cle(d["nom"]))  # ceux au nom du client d'abord
+        par_id = {d["id"]: d for d in docs}
+        k = f"{f['Id']}_{ss.get('env_n', 0)}"
+        choix = st.selectbox(f"Document de {nom}", list(par_id), index=None, key=f"env_doc_{k}",
+                             placeholder="Choisissez la facture…",
+                             format_func=lambda i: par_id[i]["nom"] if i in par_id else "Document retiré")
+        fichiers = st.file_uploader("Ajouter un fichier de votre appareil", accept_multiple_files=True, key=f"env_fic_{k}",
+                                    type=["pdf", "jpg", "jpeg", "png", "heic", "xlsx", "csv", "docx"])
+        vers = choix_destinataires(f, k)
+        objet = st.text_input("Objet", f"Facture de {f['Nom']}"[:200], key=f"env_obj_{k}", max_chars=200)
+        message = st.text_area("Message", f"Bonjour,\n\nVeuillez trouver ci-joint la facture de {nom}.\n\nCordialement,\n{nom}",
+                               key=f"env_msg_{k}", height=190)
+        copie = choix_copie(f, k, vers)
+        docs_c = [par_id[choix]] if choix in par_id else []
+        if st.button("Vérifier et envoyer", type="primary", icon=":material/send:", width="stretch", key=f"env_ok_{k}",
+                     disabled=not vers or not (docs_c or fichiers) or not objet.strip() or not message.strip()):
+            contenu_env = (k, tuple(vers), copie, objet, message, choix, tuple((x.name, x.size) for x in fichiers or []))
+            if ss.get("env_pour") != contenu_env:  # un autre mail : nouvelle référence
+                ss["env_pour"] = contenu_env
+                ss.pop("env_ref", None)
+            fenetre_envoi(f, objet, message, docs_c, fichiers or [], copie, vers)
+
+    # ------------------------------------------------------------------ campagnes : newsletter et prospection
+    def etat_mail(frais: bool = False) -> tuple[set[str], int]:
+        """(adresses désinscrites, envois encore possibles aujourd'hui), relu au bout d'une minute."""
+        lu = ss.get("cp_etat")
+        if frais or not lu or time.time() - lu[0] > 60:
+            with st.spinner("Lecture des désinscriptions…"):
+                lu = ss["cp_etat"] = (time.time(), courrier.desinscrits(C.MAIL_URL, C.MAIL_JETON))
+        return lu[1]
+
+    def champ_garde(widget, label: str, cle_: str, defaut: str = "", **k) -> str:
+        """Champ dont le texte reste quand on change de page (sinon Streamlit l'oublie)."""
+        if cle_ not in ss:
+            ss[cle_] = ss.get(cle_ + "_copie", defaut)
+        ss[cle_ + "_copie"] = widget(label, key=cle_, **k)
+        return ss[cle_ + "_copie"]
+
+    @st.dialog("Lancer cette campagne ?")
+    def fenetre_campagne(b: dict, pretes: dict[str, nl.Prete], vers: list[dict], id_c: str, existe: bool) -> None:
+        genre, exp, objet, origine = b["genre"], b["exp"], b["objet"].strip(), origine_de(b)
+        mot = "prospect" if genre == cp.PROSPECTION else "client"
+        st.markdown(f"**De la part de :** {html.escape(exp)}  \n**Objet :** {html.escape(objet)}  \n"
+                    f"**À :** {pluriel(len(vers), mot)} de {html.escape(nom)}")
+        st.text(", ".join(f["Nom"] for f in vers[:15]) + (f" et {len(vers) - 15} autres" if len(vers) > 15 else ""))
+        st.caption("Chacun reçoit son propre mail et ne voit pas les autres adresses. Un mail envoyé ne peut pas être repris.")
+        c1, c2 = st.columns(2)
+        if c1.button("Annuler", width="stretch", key="cp_non"):
+            st.rerun()
+        if not c2.button("Envoyer", type="primary", icon=":material/send:", width="stretch", key="cp_oui"):
+            return
+        try:  # avant le premier mail : sinon les résultats n'auraient pas de campagne où se ranger
+            cp.creer(registre, nom, id_c, genre, objet, exp, objet, existe, b["message"] if b["mode"] == "texte" else "")
+        except Exception as err:  # noqa: BLE001
+            st.error(f"La campagne n'a pas pu être enregistrée, rien n'est parti : {err}")
+            return
+        refs = {f["Id"]: nl.reference(origine, exp, f["E-mail"]) for f in vers}
+        compte = {"envoye": 0, "desinscrit": 0, "limite": 0, "erreur": 0}
+        rates, arret, non_notes, traites = [], "", False, 0
+        barre = st.progress(0.0, "Envoi en cours, gardez cette page ouverte…")
+        lots = []
+        for source in pretes:  # le bas du mail dit d'où vient l'adresse : un lot par provenance
+            groupe = [f for f in vers if f.get("Origine", "") == source] if genre == cp.PROSPECTION else vers
+            lots += [(pretes[source], groupe[i:i + courrier.PAR_LOT]) for i in range(0, len(groupe), courrier.PAR_LOT)]
+        for prete, lot in lots:
+            try:
+                etats = courrier.envoyer_newsletter(C.MAIL_URL, C.MAIL_JETON, exp, objet, prete,
+                                                    [(f["E-mail"], refs[f["Id"]]) for f in lot])
+            except courrier.ErreurCourrier as err:
+                arret = str(err)
+                break
+            faits = []
+            for f in lot:
+                etat = etats.get(refs[f["Id"]], {}).get("etat", "erreur")
+                etat = etat if etat in compte else "erreur"
+                compte[etat] += 1
+                if etat in ("envoye", "erreur"):
+                    faits.append((f, refs[f["Id"]], etat == "envoye"))
+                if etat == "erreur":
+                    rates.append(f["Nom"])
+            if faits:
+                try:
+                    cp.noter(registre, nom, id_c, genre, objet, faits)
+                except Exception:  # noqa: BLE001 - les mails, eux, sont bien partis
+                    non_notes = True
+            traites += len(lot)
+            barre.progress(min(1.0, traites / len(vers)), "Envoi en cours, gardez cette page ouverte…")
+            if compte["limite"]:
+                break
+        n = compte["envoye"]
+        suite = ("ouvrez cette campagne dans « Résultats » et touchez « Continuer l'envoi »." if b["mode"] == "texte" else
+                 "reprenez le même fichier.") + " Ceux qui l'ont déjà reçue seront écartés."
+        ss["cp_bilan"] = {
+            "ok": f"Campagne envoyée à {pluriel(n, mot)}. Les chiffres sont dans « Résultats »." if n else "",
+            "alertes": [a for a in (
+                "La limite d'envoi du jour est atteinte. Demain, " + suite if compte["limite"] else "",
+                f"{arret} L'envoi s'est arrêté là. Pour finir, dans les 6 heures : " + suite if arret else "",
+                f"Désinscrits entre-temps, donc sans mail : {compte['desinscrit']}." if compte["desinscrit"] else "",
+                "Échec pour : " + ", ".join(rates) + "." if rates else "",
+                "Des envois n'ont pas pu être notés dans ROTTA. Ne renvoyez pas ce message."
+                if non_notes else "") if a]}
+        get_clients.clear()
+        get_campagnes.clear()
+        ss.pop("cp_etat", None)
+        recommencer(b)
+        st.rerun()
+
+    def montrer_bilan() -> None:
+        if bilan := ss.pop("cp_bilan", None):
+            if bilan["ok"]:
+                st.success(bilan["ok"], icon=":material/check_circle:")
+            for a in bilan["alertes"]:
+                st.warning(a)
+
+    def brouillon() -> dict:
+        """La campagne en préparation de cette entreprise. `v` change quand ROTTA remplit les champs à votre place."""
+        return ss.setdefault(f"cp_b_{nom}", {"etape": 1, "genre": cp.NEWSLETTER, "mode": "", "message": "", "objet": "", "fichier": "",
+                                             "nom_fichier": "", "mentions": {}, "exp": nom, "choisis": set(), "v": 0})
+
+    def champ_b(b: dict, c: str, widget, label: str, **k) -> str:
+        """Champ relié au brouillon : son contenu reste d'une étape à l'autre."""
+        k_c = f"cpb_{c}_{nom}_{b['v']}"
+        ss.setdefault(k_c, b[c])
+        b[c] = widget(label, key=k_c, **k)
+        return b[c]
+
+    def remplir(b: dict, **valeurs) -> None:
+        b.update(valeurs)
+        b["v"] += 1
+
+    def a_l_etape(b: dict, etape: int) -> None:
+        b["etape"] = etape
+
+    def recommencer(b: dict) -> None:
+        remplir(b, etape=1, mode="", message="", objet="", fichier="", nom_fichier="", mentions={}, choisis=set())
+
+    def origine_de(b: dict) -> str:
+        return b["fichier"] if b["mode"] == "fichier" else nl.depuis_texte(
+            b["message"], b["exp"] if b["genre"] == cp.NEWSLETTER else "")
+
+    def etapes(b: dict, mot: str) -> None:
+        noms_e = ("Message", f"{mot.capitalize()}s", "Envoi")
+        st.html('<ol class="etapes">' + "".join(
+            f'<li class="{"faite" if i < b["etape"] else "ici" if i == b["etape"] else ""}"'
+            f'{" aria-current=step" if i == b["etape"] else ""}><b>{i}</b>{n}</li>' for i, n in enumerate(noms_e, 1)) + "</ol>")
+
+    def etape_idees(b: dict, camps: list[dict]) -> None:
+        """Rien n'est encore écrit : ROTTA propose des sujets, ou on part de zéro ou d'un fichier."""
+        prospection = b["genre"] == cp.PROSPECTION
+        deja = [c["Objet"] for c in camps if c["Créée le"][:4] == str(auj.year)]
+        k_i = f"cp_idees_{nom}_{b['genre']}"
+        section("Les idées de ROTTA")
+        propositions = ss.get(k_i) or idees.de_saison(nom, auj, deja)
+        st.caption("Touchez une idée pour ouvrir le brouillon. Vous pourrez tout modifier." if not ss.get(k_i) else
+                   "Brouillons rédigés par l'assistant. Relisez-les : vous pourrez tout modifier.")
+        with st.container(border=True, key="carte_idees"):
+            for i, p in enumerate(propositions):
+                ligne_touchable(f"idee_{i}", f'<div class="quoi"><p class="fort">{html.escape(p["titre"])}</p>'
+                                f'<p class="fin">{html.escape(p["pourquoi"])}</p></div><i class="fleche"></i>',
+                                f"Utiliser l'idée {p['titre']}", on_click=remplir, args=(b,),
+                                kwargs={"mode": "texte", "message": p["message"], "objet": p["objet"], "mentions": {}})
+        if C.ANTHROPIC_API_KEY:
+            sujet = st.text_input("Un sujet en tête ? (facultatif)", key=f"cp_sujet_{nom}", max_chars=300,
+                                  placeholder="Ex. : deux équipes libres en février pour la taille")
+            if st.button("Me proposer 3 brouillons", icon=":material/auto_awesome:", width="stretch", key="cp_proposer"):
+                import anthropic
+                try:
+                    with st.spinner("L'assistant rédige, cela peut prendre une minute…"):
+                        ss[k_i] = idees.proposer(anthropic.Anthropic(api_key=C.ANTHROPIC_API_KEY), nom, prospection, sujet, auj, deja)
+                except idees.ErreurIdees as err:
+                    st.error(str(err))
+                else:
+                    st.rerun()
+            st.caption("Le nom de l'entreprise, votre sujet et vos anciens objets sont envoyés à l'assistant (Anthropic). Vos contacts, "
+                       "jamais.")
+        section("Ou partir de votre message")
+        st.button("Écrire moi-même", icon=":material/edit:", width="stretch", key="cp_ecrire", on_click=remplir, args=(b,),
+                  kwargs={"mode": "texte", "message": idees.signer("Bonjour,\n\n", nom), "objet": "", "mentions": {}})
+        fic = st.file_uploader("Utiliser un fichier HTML", type=["html", "htm"], key=f"cp_fichier_{nom}_{b['v']}")
+        if fic:
+            try:
+                page_f = nl.lire(fic.getvalue())
+            except nl.ErreurNewsletter as err:
+                st.error(str(err))
+                return
+            remplir(b, mode="fichier", fichier=page_f, nom_fichier=fic.name, objet=nl.titre(page_f), mentions={})
+            st.rerun()
+
+    def preparer_mail(b: dict, liste_p: list[dict]) -> dict[str, nl.Prete]:
+        """Le mail final, un par provenance des adresses. Lève ErreurNewsletter s'il reste quelque chose à compléter."""
+        page_n = nl.completer(origine_de(b), b["mentions"])
+        sources = sorted({p["Origine"] for p in liste_p}) if b["genre"] == cp.PROSPECTION else []
+        return {s: nl.preparer(page_n, b["exp"], f"Message professionnel. Votre adresse vient de : {s}." if s else "")
+                for s in sources or [""]}
+
+    def etape_message(b: dict, liste_p: list[dict], mot: str) -> None:
+        if b["mode"] == "fichier":
+            st.markdown(f"**Fichier :** {html.escape(b['nom_fichier'])}")
+        champ_b(b, "objet", st.text_input, "Objet du mail", max_chars=200)
+        if b["mode"] == "texte":
+            champ_b(b, "message", st.text_area, "Message", height=320, max_chars=8000)
+        if b["exp"] not in noms:
+            b["exp"] = nom
+        champ_b(b, "exp", st.selectbox, "Envoyer au nom de", options=noms)
+        if not nl.parle_de(b["fichier"] if b["mode"] == "fichier" else b["message"], b["exp"]):
+            st.warning(f"Le message ne cite pas {b['exp']}. Vérifiez qu'il est bien au bon nom.")
+        origine = origine_de(b)
+        manque = nl.a_completer(origine)
+        if manque and b["mode"] == "texte":
+            st.info("Remplacez dans le message : " + ", ".join(manque), icon=":material/edit:")
+        elif manque:
+            for i, m in enumerate(manque):
+                k_m = f"cpb_m{i}_{nom}_{b['v']}"
+                ss.setdefault(k_m, b["mentions"].get(m, ""))
+                b["mentions"][m] = st.text_input(f"À compléter : {m.strip('[]')}", key=k_m)
+        with st.expander("Voir le mail", icon=":material/visibility:", expanded=b["mode"] == "fichier"):
+            st.iframe(nl.apercu(nl.completer(origine, b["mentions"])), height=600 if b["mode"] == "fichier" else 420)
+        pret = bool(b["objet"].strip() and (b["mode"] == "fichier" or b["message"].strip()))
+        try:
+            preparer_mail(b, liste_p)
+        except nl.ErreurNewsletter as err:
+            pret = False
+            if not manque:
+                st.error(str(err))
+        c2, c1 = st.columns([2, 1])  # sur iPhone, l'action principale vient en premier
+        c1.button("Changer d'idée", icon=":material/undo:", width="stretch", key="cp_changer", on_click=recommencer, args=(b,))
+        c2.button(f"Choisir les {mot}s", type="primary", icon=":material/arrow_forward:", width="stretch", key="cp_vers_2",
+                  on_click=a_l_etape, args=(b, 2), disabled=not pret)
+
+    def tri_contacts(b: dict, liste_c: list[dict], liste_p: list[dict], envois_c: list[dict],
+                     non: set[str]) -> tuple[dict[str, dict], list[tuple[str, str]]]:
+        """(contacts à qui on peut écrire, contacts écartés avec la raison)."""
+        prospection, origine = b["genre"] == cp.PROSPECTION, origine_de(b)
+        refs_faites = {e["Id"] for e in envois_c if e["État"] != cp.ECHEC}
+        evites = cp.a_eviter([e for e in envois_c if C.meme_entreprise(e["Entreprise"], nom)], b["genre"])
+        deja_clients = {f["E-mail"].lower() for f in liste_c if f["E-mail"]} if prospection else set()
+        possibles, ecartes, vus = {}, [], set()
+        for f in liste_p if prospection else liste_c:
+            mail = f["E-mail"].lower()
+            motif = ("pas d'adresse e-mail" if not mail else "adresse e-mail à corriger" if not cl.email_valide(f["E-mail"])
+                     else "désinscrit" if mail in non else "déjà client" if mail in deja_clients
+                     else "adresse fausse ou refus" if mail in evites
+                     else "a déjà reçu ce message" if nl.reference(origine, b["exp"], mail) in refs_faites
+                     else "même adresse qu'un autre contact" if mail in vus else "")
+            if motif:
+                ecartes.append((f["Nom"], motif))
+            else:
+                vus.add(mail)
+                possibles[f["Id"]] = f
+        return possibles, ecartes
+
+    def etape_contacts(b: dict, possibles: dict[str, dict], ecartes: list[tuple[str, str]], mot: str) -> None:
+        b["choisis"] &= set(possibles)
+        if possibles:
+            mots = st.text_input(f"Rechercher un {mot}", placeholder="Nom, ville, e-mail…", key=f"cp_cherche_{nom}")
+            trouves = cl.chercher(list(possibles.values()), mots)
+            ids = {f["Id"] for f in trouves}
+
+            def cocher(tout: bool) -> None:
+                b["choisis"] = b["choisis"] | ids if tout else b["choisis"] - ids
+                for i in ids:
+                    ss[f"cpc_{i}"] = tout
+
+            def basculer(i: str) -> None:
+                (b["choisis"].add if ss[f"cpc_{i}"] else b["choisis"].discard)(i)
+
+            c1, c2 = st.columns(2)
+            c1.button("Tout cocher", icon=":material/select_all:", width="stretch", key="cp_tout", on_click=cocher, args=(True,),
+                      disabled=ids <= b["choisis"])
+            c2.button("Tout décocher", icon=":material/deselect:", width="stretch", key="cp_rien", on_click=cocher, args=(False,),
+                      disabled=not ids & b["choisis"])
+            with st.container(border=True, key="carte_cocher"):
+                for f in trouves[:100]:
+                    ss[f"cpc_{f['Id']}"] = f["Id"] in b["choisis"]
+                    st.checkbox(f"**{_sans_md(f['Nom'])}**  \n{_sans_md(f['E-mail'])}", key=f"cpc_{f['Id']}", on_change=basculer,
+                                args=(f["Id"],), width="stretch")
+            if len(trouves) > 100:
+                st.caption(f"100 affichés sur {len(trouves)}. Précisez la recherche pour voir les autres.")
+        else:
+            st.info(f"Aucun {mot} à qui envoyer ce message."
+                    + (" Ajoutez-les dans « Prospects »." if mot == "prospect" else ""), icon=":material/contacts:")
+        if ecartes:
+            with st.expander(f"Non proposés ({len(ecartes)})", icon=":material/person_off:"):
+                for n_, motif in ecartes[:100]:
+                    st.text(f"{n_} : {motif}")
+        n = len(b["choisis"])
+        c2, c1 = st.columns([2, 1])  # sur iPhone, l'action principale vient en premier
+        c1.button("Message", icon=":material/arrow_back:", width="stretch", key="cp_vers_1", on_click=a_l_etape, args=(b, 1))
+        c2.button(f"Continuer avec {pluriel(n, mot)}" if n else f"Cochez au moins un {mot}", type="primary",
+                  icon=":material/arrow_forward:", width="stretch", key="cp_vers_3", on_click=a_l_etape, args=(b, 3), disabled=not n)
+
+    def etape_envoi(b: dict, possibles: dict[str, dict], camps: list[dict], liste_p: list[dict], reste: int, mot: str) -> None:
+        vers = [possibles[i] for i in possibles if i in b["choisis"]]
+        try:
+            pretes = preparer_mail(b, liste_p)
+        except nl.ErreurNewsletter as err:
+            st.error(str(err))
+            pretes = {}
+        infos = {"De la part de": b["exp"], "Objet": b["objet"], pluriel(len(vers), mot).capitalize():
+                 ", ".join(f["Nom"] for f in vers[:12]) + (f" et {len(vers) - 12} autres" if len(vers) > 12 else "")}
+        st.html('<div class="contact"><dl>' + "".join(f"<div><dt>{html.escape(k)}</dt><dd>{html.escape(v)}</dd></div>"
+                                                      for k, v in infos.items()) + "</dl></div>")
+        if b["exp"] != nom:
+            st.caption(f"Ce sont des {mot}s de {nom}. Ils doivent savoir pourquoi {b['exp']} leur écrit.")
+        section("L'essayer sur vous")
+        moi = champ_garde(st.text_input, "Votre adresse e-mail", "cp_moi").strip()
+        if st.button("M'envoyer un essai", icon=":material/outgoing_mail:", width="stretch", key="cp_essai",
+                     disabled=not moi or not pretes):
+            if not cl.email_valide(moi):
+                st.error("Cette adresse e-mail semble incorrecte.")
+            else:
+                ref_e = cl.nouvel_id()
+                try:
+                    with st.spinner("Envoi de l'essai…"):
+                        etat = courrier.envoyer_newsletter(C.MAIL_URL, C.MAIL_JETON, b["exp"], f"[Essai] {b['objet']}",
+                                                           next(iter(pretes.values())), [(moi, ref_e)]).get(ref_e, {}).get("etat")
+                except courrier.ErreurCourrier as err:
+                    st.error(str(err))
+                else:
+                    ss.pop("cp_etat", None)
+                    if etat == "envoye":
+                        st.success(f"Essai envoyé à {moi}. Regardez-le sur votre téléphone avant de continuer.")
+                    else:
+                        st.error({"desinscrit": "Cette adresse est désinscrite.",
+                                  "limite": "La limite d'envoi du jour est atteinte."}.get(etat, "L'essai n'est pas parti."))
+        section(f"Envoyer aux {mot}s")
+        if len(vers) > reste:
+            st.warning(f"Votre boîte mail peut encore envoyer {pluriel(reste, 'mail')} aujourd'hui : les autres seront à envoyer demain, "
+                       "depuis « Résultats »." if reste else "La limite d'envoi du jour est atteinte, revenez demain.")
+        id_c = cp.identifiant(nom, b["genre"], origine_de(b), b["exp"])
+        c2, c1 = st.columns([2, 1])  # sur iPhone, l'action principale vient en premier
+        c1.button(f"{mot.capitalize()}s", icon=":material/arrow_back:", width="stretch", key="cp_retour_2", on_click=a_l_etape, args=(b, 2))
+        if c2.button(f"Envoyer à {pluriel(len(vers), mot)}", type="primary", icon=":material/send:", width="stretch", key="cp_ok",
+                     disabled=not vers or not pretes or not reste):
+            fenetre_campagne(b, pretes, vers, id_c, any(c["Id"] == id_c for c in camps))
+
+    def vue_nouvelle_campagne(liste_c: list[dict], liste_p: list[dict], envois_c: list[dict], camps: list[dict]) -> None:
+        b = brouillon()
+        montrer_bilan()
+        prospection = b["genre"] == cp.PROSPECTION
+        mot = "prospect" if prospection else "client"
+        etapes(b, mot)
+        if not b["mode"]:
+            choix_g = st.segmented_control(
+                "Pour qui ?", [cp.NEWSLETTER, cp.PROSPECTION], default=b["genre"], key=f"cp_genre_{nom}_{b['v']}", required=True,
+                width="stretch", format_func={cp.NEWSLETTER: "Mes clients", cp.PROSPECTION: "Des prospects"}.get)
+            if choix_g != b["genre"]:
+                b["genre"] = choix_g
+                st.rerun()
+            if prospection:
+                st.caption("Écrivez seulement à des professionnels, pour un service utile à leur métier. ROTTA ajoute en bas du mail "
+                           "d'où vient leur adresse et un lien pour refuser.")
+            etape_idees(b, camps)
+            return
+        if b["etape"] == 1:
+            etape_message(b, liste_p, mot)
+            return
+        if not (C.MAIL_URL and C.MAIL_JETON):
+            non, reste = set(), 0
+        else:
+            try:
+                non, reste = etat_mail()
+            except courrier.ErreurCourrier as err:
+                st.error(f"La liste des désinscrits n'a pas pu être lue, donc rien ne peut partir. {err}")
+                st.button("Message", icon=":material/arrow_back:", key="cp_vers_1", on_click=a_l_etape, args=(b, 1))
+                return
+        possibles, ecartes = tri_contacts(b, liste_c, liste_p, envois_c, non)
+        if b["etape"] == 2:
+            etape_contacts(b, possibles, ecartes, mot)
+        elif not (C.MAIL_URL and C.MAIL_JETON):
+            carte("info", "Boîte mail pas encore reliée", "Le message est prêt. Il reste à relier votre boîte mail à ROTTA pour "
+                  "l'envoyer.")
+            st.button(f"{mot.capitalize()}s", icon=":material/arrow_back:", key="cp_retour_2", on_click=a_l_etape, args=(b, 2))
+        else:
+            etape_envoi(b, possibles, camps, liste_p, reste, mot)
+
+    def vue_resultats(envois_c: list[dict], camps: list[dict]) -> None:
+        if not camps:
+            st.info("Aucune campagne envoyée pour l'instant.", icon=":material/bar_chart:")
+            return
+        non = None
+        if C.MAIL_URL and C.MAIL_JETON:
+            try:
+                non = etat_mail()[0]
+            except courrier.ErreurCourrier as err:
+                st.warning(f"Les désinscriptions n'ont pas pu être lues. {err}")
+        ouverte = next((c for c in camps if ss.get("cp_ouverte") == c["Id"]), None)
+        if not ouverte:
+            with st.container(border=True, key="carte_campagnes"):
+                for i, c in enumerate(camps[:60]):
+                    r = cp.resultats(envois_c, c["Id"], non)
+                    detail = " · ".join((c["Type"], _jour_fr(c["Créée le"]), pluriel(r["envoyes"], "envoyé"),
+                                         pluriel(r["reponses"], "réponse")))
+                    ligne_touchable(f"campagne_{i}", f'<div class="quoi"><p class="fort">{html.escape(c["Nom"])}</p>'
+                                    f'<p class="fin">{html.escape(detail)}</p></div><i class="fleche"></i>',
+                                    f"Ouvrir les résultats de {c['Nom']}", on_click=ss.update, kwargs={"cp_ouverte": c["Id"]})
+            return
+        if st.button("Toutes les campagnes", icon=":material/arrow_back:", key="cp_retour"):
+            ss.pop("cp_ouverte", None)
+            st.rerun()
+        r = cp.resultats(envois_c, ouverte["Id"], non)
+        section(ouverte["Nom"])
+        st.caption(f"{ouverte['Type']} au nom de {ouverte['Expéditeur']}, {_jour_fr(ouverte['Créée le'])}. Objet : {ouverte['Objet']}")
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Envoyés", r["envoyes"])
+        c2.metric("Réponses", r["reponses"])
+        c3.metric("Taux de réponse", cp.pourcent(r["reponses"], r["envoyes"]))
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Intéressés", r["interesses"])
+        c2.metric("Désinscrits", "–" if r["desinscrits"] is None else r["desinscrits"],
+                  help="Destinataires de cette campagne qui sont désinscrits aujourd'hui.")
+        c3.metric("Échecs et adresses fausses", r["echecs"] + r["mauvaises"])
+        st.caption("Les réponses arrivent dans votre boîte mail, que ROTTA ne lit pas : notez-les ici. Les ouvertures ne sont pas "
+                   "suivies : la CNIL demande en principe l'accord de chaque destinataire.")
+
+        if ouverte["Message"] and st.button("Continuer l'envoi", icon=":material/forward_to_inbox:", width="stretch",
+                                            key="cp_continuer", help="Envoyer ce même message à d'autres contacts."):
+            remplir(brouillon(), etape=2, genre=ouverte["Type"], mode="texte", message=ouverte["Message"], objet=ouverte["Objet"],
+                    exp=ouverte["Expéditeur"], mentions={}, choisis=set())
+            ss["clients_vers"] = "nouvelle"
+            st.rerun()
+
+        section("Noter une réponse")
+        partis = {e["Id"]: e for e in r["lignes"] if e["État"] != cp.ECHEC}
+        if msg_s := ss.pop("cp_note", None):
+            st.success(msg_s, icon=":material/check_circle:")
+        qui = st.selectbox("Qui ?", list(partis), index=None, key=f"cp_qui_{ouverte['Id']}", placeholder="Choisissez…",
+                           format_func=lambda i: f"{partis[i]['Client']} ({partis[i]['E-mail']})" if i in partis else "")
+        if qui in partis:
+            avant = partis[qui]["Suivi"]
+            quoi = st.pills("Résultat", cp.SUIVIS, default=avant if avant in cp.SUIVIS else None, key=f"cp_quoi_{qui}")
+            if st.button("Enregistrer", type="primary", icon=":material/save:", width="stretch", key="cp_noter",
+                         disabled=(quoi or "") == avant):
+                try:
+                    cp.noter_suivi(registre, qui, quoi or "")
+                except Exception as err:  # noqa: BLE001
+                    st.error(f"Enregistrement impossible : {err}")
+                else:
+                    get_clients.clear()
+                    ss["cp_note"] = f"{partis[qui]['Client']} : {quoi or 'résultat retiré'}."
+                    st.rerun()
+
+        section("Détail")
+        st.dataframe(pd.DataFrame([{
+            "Contact": e["Client"], "E-mail": e["E-mail"], "État": e["État"] or "Envoyé",
+            "Résultat": e["Suivi"] or ("Désinscrit" if non and e["E-mail"].lower() in non else ""), "Date": e["Envoyé le"]}
+            for e in sorted(r["lignes"], key=lambda e: e["Client"].casefold())]), hide_index=True, width="stretch")
+
+    @st.dialog("Ajouter des prospects")
+    def fenetre_prospects(liste_c: list[dict], liste_p: list[dict]) -> None:
+        connus = {f["E-mail"].lower() for f in [*liste_c, *liste_p] if f["E-mail"]}
+        mode = st.segmented_control("Comment ?", ["un", "fichier"], default="un", required=True, key="pr_mode", width="stretch",
+                                    format_func={"un": "Un par un", "fichier": "Fichier Excel ou CSV"}.get)
+        nouveaux: list[dict] = []
+        if mode == "un":
+            v = {"Nom": st.text_input("Entreprise", key="pr_nom").strip(), "E-mail": st.text_input("E-mail", key="pr_mail").strip(),
+                 "Contact": st.text_input("Personne à contacter", key="pr_contact").strip(),
+                 "Téléphone": st.text_input("Téléphone", key="pr_tel").strip()}
+            if v["E-mail"] and not cl.email_valide(v["E-mail"]):
+                st.error("Cette adresse e-mail semble incorrecte.")
+            elif v["E-mail"].lower() in connus:
+                st.error("Cette adresse est déjà dans vos clients ou vos prospects.")
+            elif v["Nom"] and v["E-mail"]:
+                nouveaux = [v]
+        else:
+            st.caption("La première ligne donne les titres des colonnes. « E-mail » est obligatoire ; « Entreprise », « Contact », "
+                       "« Téléphone » et « Adresse » sont reconnus.")
+            fic = st.file_uploader("Votre fichier", type=["xlsx", "csv"], key="pr_fichier")
+            if fic:
+                try:
+                    nouveaux, ecartes = cp.lire_fichier(fic.name, fic.getvalue(), connus)
+                except cp.ErreurImport as err:
+                    st.error(str(err))
+                else:
+                    motifs = ", ".join(f"{n_} {t_}" for t_, n_ in ecartes.items() if n_)
+                    st.info(f"{pluriel(len(nouveaux), 'prospect')} à ajouter." + (f" Lignes écartées : {motifs}." if motifs else ""))
+                    if nouveaux:
+                        st.dataframe(pd.DataFrame(nouveaux[:5]), hide_index=True, width="stretch")
+        source = st.text_input("D'où viennent ces adresses ?", key="pr_origine", max_chars=120,
+                               placeholder="Le site internet de votre entreprise",
+                               help="Obligatoire : vos prospects ont le droit de le savoir. ROTTA l'écrit en bas du mail.").strip()
+        if st.button("Ajouter", type="primary", icon=":material/person_add:", width="stretch", key="pr_ok",
+                     disabled=not nouveaux or not source):
+            try:
+                with st.spinner("Enregistrement…"):
+                    cl.ajouter_prospects(registre, nom, nouveaux, source.rstrip("."))
+            except Exception as err:  # noqa: BLE001
+                st.error(f"Enregistrement impossible : {err}")
+            else:
+                for c_ in ("pr_nom", "pr_mail", "pr_contact", "pr_tel", "pr_fichier"):
+                    ss.pop(c_, None)
+                clients_modifies(f"{pluriel(len(nouveaux), 'prospect')} ajouté{'s' if len(nouveaux) > 1 else ''}.")
+
+    @st.dialog("Prospect")
+    def fenetre_prospect(f: dict) -> None:
+        st.markdown(f"**{html.escape(f['Nom'])}**")
+        for c in ("Contact", "E-mail", "Téléphone", "Adresse"):
+            if f[c]:
+                st.text(f"{c} : {f[c]}")
+        st.caption(f"Adresse trouvée : {f['Origine']}")
+        gagne = st.button("Devenu client", type="primary", icon=":material/handshake:", width="stretch", key="pr_client")
+        retire = st.button("Supprimer ce prospect", icon=":material/delete:", width="stretch", key="pr_sup")
+        if not (gagne or retire):
+            return
+        try:
+            if gagne:
+                cl.enregistrer(registre, nom, f["Id"], {"Type": ""})
+            else:
+                cl.supprimer(registre, nom, f)
+        except Exception as err:  # noqa: BLE001
+            st.error(f"Enregistrement impossible : {err}")
+        else:
+            clients_modifies(f"{f['Nom']} est maintenant dans les clients de {nom}." if gagne else f"{f['Nom']} supprimé.")
+
+    def vue_prospects(liste_c: list[dict], liste_p: list[dict]) -> None:
+        if st.button("Ajouter des prospects", type="primary", icon=":material/person_add:", width="stretch", key="pr_ajouter"):
+            fenetre_prospects(liste_c, liste_p)
+        if not liste_p:
+            st.info(f"Aucun prospect pour {nom}.", icon=":material/person_search:")
+            return
+        mots = st.text_input("Rechercher un prospect", placeholder="Nom, ville, e-mail…", key=f"pr_cherche_{nom}")
+        trouves = cl.chercher(liste_p, mots)
+        st.caption(pluriel(len(trouves), "prospect") + (". Précisez la recherche pour voir les autres." if len(trouves) > 60 else ""))
+        with st.container(border=True, key="carte_prospects"):
+            for i, x in enumerate(trouves[:60]):
+                detail = " · ".join(t_ for t_ in (x["E-mail"], x["Téléphone"]) if t_)
+                ligne_touchable(f"prospect_{i}", f'<div class="quoi"><p class="fort">{html.escape(x["Nom"])}</p>'
+                                f'<p class="fin">{html.escape(detail)}</p></div><i class="fleche"></i>', f"Ouvrir {x['Nom']}",
+                                on_click=ss.update, kwargs={"pr_ouvert": x["Id"]})
+        ouvert = ss.pop("pr_ouvert", None)
+        if choisi := next((p for p in liste_p if p["Id"] == ouvert), None):
+            fenetre_prospect(choisi)
+
+    def vue_campagnes(vue: str) -> None:
+        try:
+            toutes_c, envois_c = get_clients(classeur, v_d)
+            camps = cp.de(get_campagnes(classeur, v_d), nom)
+        except Exception as err:  # noqa: BLE001
+            st.error(f"Lecture des campagnes impossible : {err}")
+            return
+        liste_c = cl.de(toutes_c, nom, fiches_e, isa.contacts(ventes_e))
+        liste_p = cl.prospects_de(toutes_c, nom)
+        if vue == "resultats":
+            vue_resultats(envois_c, camps)
+        elif vue == "prospects":
+            vue_prospects(liste_c, liste_p)
+        else:
+            vue_nouvelle_campagne(liste_c, liste_p, envois_c, camps)
+        if vue != "nouvelle" and C.MAIL_URL and C.MAIL_JETON:
+            with st.expander("Désinscrire quelqu'un qui vous l'a demandé", icon=":material/unsubscribe:"):
+                adr = st.text_input("Son adresse e-mail", key="cp_adr_non").strip()
+                if st.button("Désinscrire", key="cp_desinscrire", width="stretch", disabled=not adr):
+                    if not cl.email_valide(adr):
+                        st.error("Cette adresse e-mail semble incorrecte.")
+                    else:
+                        try:
+                            courrier.desinscrire(C.MAIL_URL, C.MAIL_JETON, adr)
+                        except courrier.ErreurCourrier as err:
+                            st.error(str(err))
+                        else:
+                            ss.pop("cp_etat", None)
+                            clients_modifies(f"{adr} ne recevra plus de campagne.")
+
+    def vue_clients() -> None:
+        try:
+            toutes_c, envois_c = get_clients(classeur, v_d)
+        except Exception as err:  # noqa: BLE001
+            st.error(f"Lecture des clients impossible : {err}")
+            return
+        liste = cl.de(toutes_c, nom, fiches_e, isa.contacts(ventes_e))
+        ouvert = ss.get("client_ouvert")
+        f = next((x for x in liste if ouvert == (nom, x["Id"])), None)
+        if f:
+            if st.button(f"Tous les clients de {nom}", icon=":material/arrow_back:", key="cl_retour"):
+                ss.pop("client_ouvert", None)
+                st.rerun()
+            lignes = "".join(f"<div><dt>{html.escape(c)}</dt><dd>{html.escape(f[c]).replace(chr(10), '<br>')}</dd></div>"
+                             for c in cl.CHAMPS_CLIENT[1:] if f[c])
+            st.html(f'<div class="contact"><h3>{html.escape(f["Nom"])}</h3><dl>{lignes}</dl></div>')
+            if f["Isanet"]:
+                st.caption("Coordonnées venues d'Isanet. Si vous les modifiez ici, ROTTA garde votre version.")
+            c1, c2 = st.columns([2, 1])
+            if c1.button("Modifier la fiche", icon=":material/edit:", width="stretch", key="cl_modifier"):
+                fenetre_client(f, liste)
+            if c2.button("Supprimer", icon=":material/delete:", width="stretch", key="cl_supprimer"):
+                fenetre_suppr_client(f)
+            if doute := dc.siret_douteux(f["SIRET"]):
+                st.warning(f"{doute} Vérifiez-le sur un document officiel.")
+            vue_envoi_client(f)
+            if faits := cl.envois_de(envois_c, nom, f["Id"]):
+                section("Déjà envoyé")
+                st.dataframe(pd.DataFrame([{"Envoyé le": e["Envoyé le"], "Documents": e["Documents"].replace("\n", ", "),
+                                            "À": e["E-mail"], "Copie à": e["Copie à"], "Objet": e["Objet"]} for e in faits]),
+                             hide_index=True, width="stretch", column_config={
+                                 "Envoyé le": st.column_config.DatetimeColumn(format="DD/MM/YYYY HH:mm")})
+            return
+        if liste and st.button("Envoyer une newsletter", icon=":material/campaign:", width="stretch", key="nl_ouvrir"):
+            ss["clients_vers"] = "nouvelle"
+            st.rerun()
+        if st.button("Ajouter un client", type="primary", icon=":material/person_add:", width="stretch", key="cl_ajouter"):
+            fenetre_client(None, liste)
+        if not liste:
+            st.info(f"Aucun client de {nom} pour l'instant.", icon=":material/contacts:")
+            return
+        mots = st.text_input("Rechercher un client", placeholder="Nom, ville, e-mail…", key=f"cl_cherche_{nom}")
+        trouves = cl.chercher(liste, mots)
+        st.caption(pluriel(len(trouves), "client") + (". Précisez la recherche pour voir les autres." if len(trouves) > 60 else ""))
+        with st.container(border=True, key="carte_clients"):
+            for i, x in enumerate(trouves[:60]):
+                detail = " · ".join(t_ for t_ in (x["E-mail"], x["Téléphone"]) if t_) or "Ni e-mail ni téléphone"
+                ligne_touchable(f"client_{i}", f'<div class="quoi"><p class="fort">{html.escape(x["Nom"])}</p>'
+                                f'<p class="fin">{html.escape(detail)}</p></div><i class="fleche"></i>',
+                                f"Ouvrir la fiche de {x['Nom']}", on_click=ss.update,
+                                kwargs={"client_ouvert": (nom, x["Id"])})
 
     def vue_tva_achats(toutes_f: list[tuple[dict, dict]]) -> None:
         """TVA récupérable d'après les factures d'achat des Archives : calcul, lecture automatique, choix par facture."""
@@ -2799,6 +3748,11 @@ if page == "dossier":
         carte("info", "Estimation, pas une déclaration",
               "Le mois est celui de la date de la facture. Pour des services, la TVA se récupère en principe quand la facture est "
               "payée. Le cabinet confirme ce qui est récupérable et pour quel mois.")
+
+    if partie == "fiche" and any(fiche_d[c] for c in cl.DEPUIS_FICHE):
+        if st.button(f"Ce sont les coordonnées d'un client de {nom} ? Les déplacer", icon=":material/move_item:",
+                     key="fiche_vers_client", width="stretch"):
+            fenetre_reprendre_fiche()
 
     if partie == "fiche":
         remplis = sum(1 for c in dc.CHAMPS_UTILES if fiche_d[c])
@@ -3144,6 +4098,12 @@ if page == "dossier":
             with o_v[7]:
                 vue_contacts()
 
+    elif partie == "clients":
+        vue_clients()
+
+    elif page == "clients":
+        vue_campagnes(partie)
+
     elif not (C.DRIVE_URL and C.DRIVE_JETON):
         drive_non_relie()
     else:
@@ -3246,7 +4206,7 @@ if page == "dossier":
 
             section(f"Contrôle · {bu.libelle(per)}")
             if not attendues:
-                carte("info", "Pièces attendues", "Pas encore de liste. Ajoutez-la dans la fiche entreprise quand vous la "
+                carte("info", "Pièces attendues", "Pas encore de liste. Ajoutez-la dans les coordonnées de l'entreprise quand vous la "
                       "connaîtrez : l'application vous dira alors ce qui manque chaque mois.")
             elif manquantes_d:
                 carte("warning", "Pièces manquantes", ", ".join(manquantes_d))
