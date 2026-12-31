@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -357,7 +358,8 @@ class Classeur:
                         out_.append([[]])
                 return out_
 
-            valeurs, formules = lot("UNFORMATTED_VALUE"), lot("FORMULA")
+            with ThreadPoolExecutor(2) as pool:  # les deux en même temps
+                valeurs, formules = pool.map(lot, ("UNFORMATTED_VALUE", "FORMULA"))
             if len(valeurs) != len(titres) or len(formules) != len(titres):
                 raise ValueError("réponse incomplète")
         except Exception:  # noqa: BLE001 - repli sûr : lecture onglet par onglet

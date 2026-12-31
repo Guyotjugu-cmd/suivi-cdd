@@ -318,6 +318,44 @@ if not config.APP_PASSWORD and not config.SANS_MOT_DE_PASSE:
     st.error("Application verrouillée : aucun mot de passe n'est défini. Ajoutez APP_PASSWORD dans les Secrets.")
     st.stop()
 
+# --------------------------------------------------------------------------- lectures du Google Sheet
+@st.cache_resource(show_spinner="Connexion à Google Sheets…")
+def get_classeur() -> sheets.Classeur:
+    return sheets.Classeur.connecter(config.SHEET, config.GOOGLE_INFO or config.CREDENTIALS_FILE)
+
+
+@st.cache_data(ttl=300, show_spinner="Lecture du Google Sheet…")
+def get_tables(_classeur: sheets.Classeur, version: int) -> dict[str, sheets.Table]:
+    return _classeur.tables()
+
+
+@st.cache_data(ttl=300, show_spinner="Lecture des ventes…")
+def get_ventes(_classeur: sheets.Classeur, version: int) -> tuple:
+    return isa.charger(dc.Registre(_classeur.tableur))
+
+
+@st.cache_resource(ttl=300, show_spinner=False)
+def prechauffer() -> threading.Thread:
+    """Lit le Google Sheet en arrière-plan dès l'ouverture, y compris pendant l'écran de connexion : la première page
+    s'affiche sans enchaîner les lectures. Rien n'est montré avant le mot de passe. Une fois toutes les 5 minutes
+    au plus, pour toutes les sessions."""
+    def lire() -> None:
+        try:
+            c = get_classeur()
+            with ThreadPoolExecutor(2) as pool:
+                pool.submit(get_tables, c, 0)
+                pool.submit(get_ventes, c, 0)
+        except Exception:  # noqa: BLE001 - la page refait la lecture et affiche l'erreur
+            pass
+
+    fil = threading.Thread(target=lire, name="prechauffage", daemon=True)
+    fil.start()
+    return fil
+
+
+if config.SHEET and (config.GOOGLE_INFO is not None or Path(config.CREDENTIALS_FILE).exists()):
+    prechauffer()
+
 # « Rester connecté sur cet appareil » : jeton signé gardé dans un cookie du navigateur.
 # La clé dépend du mot de passe : changer APP_PASSWORD déconnecte tous les appareils.
 COOKIE = "rotta_appareil"
@@ -428,16 +466,6 @@ if config.GOOGLE_INFO is None and not Path(config.CREDENTIALS_FILE).exists():
     st.error(f"Identifiants Google introuvables : {config.CREDENTIALS_FILE} ou section [gcp_service_account] "
              "des secrets (voir LISEZMOI.md).")
     st.stop()
-
-
-@st.cache_resource(show_spinner="Connexion à Google Sheets…")
-def get_classeur() -> sheets.Classeur:
-    return sheets.Classeur.connecter(config.SHEET, config.GOOGLE_INFO or config.CREDENTIALS_FILE)
-
-
-@st.cache_data(ttl=300, show_spinner="Lecture du Google Sheet…")
-def get_tables(_classeur: sheets.Classeur, version: int) -> dict[str, sheets.Table]:
-    return _classeur.tables()
 
 
 st.session_state.setdefault("version", 0)
@@ -1032,11 +1060,6 @@ def donnees_mois(tabs: dict) -> pd.DataFrame:
 def get_dossier(_classeur: sheets.Classeur, version: int) -> tuple[dict, dict]:
     reg = dc.Registre(_classeur.tableur)
     return reg.fiches(), reg.factures()
-
-
-@st.cache_data(ttl=300, show_spinner="Lecture des ventes…")
-def get_ventes(_classeur: sheets.Classeur, version: int) -> tuple:
-    return isa.charger(dc.Registre(_classeur.tableur))
 
 
 def carte(genre: str, tag: str, texte_: str) -> None:
