@@ -241,7 +241,12 @@ st.markdown(
             flex: 1 1 100% !important; }
         [data-testid="stMainBlockContainer"] { padding: 0.6rem 1.1rem 10rem !important; }
         .st-key-nav { padding-left: 2px; padding-right: 2px; }
+        /* Clients : les quatre pages en carré, deux par ligne */
+        .st-key-clients_partie button { flex: 1 1 45% !important; min-height: 44px; }
         .st-key-nav button p { font-size: clamp(0.65rem, 3vw, 0.75rem) !important; overflow: visible; text-overflow: clip; }
+        /* Sept onglets : chacun prend la largeur de son nom, sinon « Documents » déborde sur son voisin */
+        .st-key-nav [data-testid="stColumn"] { flex: 1 1 auto !important; min-width: 44px !important; }
+        .st-key-nav button [data-testid="stIconMaterial"] { width: 42px !important; min-width: 42px; }
         .affiche .droite { text-align: left; }
         .st-key-tete [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; }
         .st-key-tete [data-testid="stColumn"] { min-width: 0 !important; width: auto !important; flex: 1 1 0 !important; }
@@ -931,6 +936,7 @@ PAGES = [
     ("saisie", "Saisie", ":material/edit_note:"),
     ("dash", "Salaires", ":material/payments:"),
     ("docs", "Documents", ":material/upload_file:"),
+    ("clients", "Clients", ":material/contacts:"),
     ("archives", "Classeur", ":material/folder_managed:"),
     ("ia", "Assistant", ":material/smart_toy:"),
 ]
@@ -958,15 +964,16 @@ def _choisir(champ: str, cle_widget: str) -> None:
         ss[champ] = ss[cle_widget]
 
 
-def barre_contexte() -> None:
+def barre_contexte(mois: bool = True) -> None:
     """Choix de l'entreprise et du mois, en haut de chaque onglet."""
     with st.container(key="contexte"):
-        c1, c2 = st.columns([3, 2])
+        c1, c2 = st.columns([3, 2]) if mois else (st.container(), None)
         k_ent, k_mois = f"ctx_ent_{onglet}_{nom}", f"ctx_mois_{onglet}"
         c1.selectbox("Entreprise", noms, index=noms.index(nom), key=k_ent, on_change=_choisir,
                      args=("entreprise", k_ent))
-        c2.selectbox("Mois de l'activité", onglets, index=onglets.index(onglet), key=k_mois, on_change=_choisir,
-                     args=("onglet", k_mois))
+        if mois:
+            c2.selectbox("Mois de l'activité", onglets, index=onglets.index(onglet), key=k_mois, on_change=_choisir,
+                         args=("onglet", k_mois))
 
 
 def pluriel(n: int, mot: str) -> str:
@@ -2604,10 +2611,10 @@ if page == "archives":
 
 
 
-# --------------------------------------------------------------------------- dossier comptable
-if page == "dossier":
-    entete("Dossier comptable", AUJOURDHUI)
-    barre_contexte()
+# --------------------------------------------------------------------------- dossier comptable, et onglet Clients
+if page in ("dossier", "clients"):
+    entete("Clients" if page == "clients" else "Dossier comptable", AUJOURDHUI)
+    barre_contexte(mois=page == "dossier")
     # place réservée : quand le message disparaît, la page ne se décale pas (sinon les volets ouverts se referment)
     zone_msg = st.empty()
     if msg := ss.pop("dossier_ok", None):
@@ -2618,21 +2625,29 @@ if page == "dossier":
         fiches_d, saisies_d = get_dossier(classeur, v_d)
         toutes_isa = get_ventes(classeur, v_d)
     except Exception as err:  # noqa: BLE001
-        st.error(f"Lecture du dossier comptable impossible : {err}")
+        st.error(f"Lecture {'des clients' if page == 'clients' else 'du dossier comptable'} impossible : {err}")
         st.stop()
     fiche_d = dc.fiche_de(fiches_d, nom)
     ventes_e, articles_e, ecr_v, ecr_b, devis_e, fiches_e, imports_e = (isa.de(x, nom) for x in toutes_isa)
     registre = dc.Registre(classeur.tableur)
-    if ss.pop("vers_clients", False):
-        ss["dossier_partie"] = "clients"
-    if ss.pop("vers_campagnes", False):
-        ss["dossier_partie"], ss["cp_vue"] = "campagnes", "nouvelle"
-    ss.setdefault("dossier_partie", "factures")  # peut aussi être choisi par un bouton de l'accueil
-    partie = st.segmented_control(
-        "Partie", ["factures", "tva", "ventes", "fiche", "clients", "campagnes", "envoi"], key="dossier_partie",
-        format_func={"factures": ":material/receipt_long: Factures du mois", "tva": ":material/percent: TVA des achats", "ventes": ":material/trending_up: Ventes Isanet", "fiche": f":material/domain: Coordonnées de {nom}",
-                     "clients": f":material/contacts: Clients de {nom}", "campagnes": ":material/campaign: Campagnes",
-                     "envoi": ":material/outbox: Contrôle et envoi"}.get) or "factures"
+    if vers := ss.pop("clients_vers", None):  # le choix de la page se change avant l'affichage des boutons
+        ss["clients_partie"] = vers
+    if ss.get("dossier_partie") in ("clients", "campagnes"):  # anciennes pages, passées dans l'onglet Clients
+        del ss["dossier_partie"]
+    if page == "clients":
+        ss.setdefault("clients_partie", "clients")
+        partie = st.segmented_control(
+            "Partie", ["clients", "nouvelle", "resultats", "prospects"], key="clients_partie", required=True,
+            label_visibility="collapsed", width="stretch", format_func={
+                "clients": ":material/contacts: Fiches", "nouvelle": ":material/campaign: Campagne",
+                "resultats": ":material/bar_chart: Résultats", "prospects": ":material/person_search: Prospects"}.get)
+    else:
+        ss.setdefault("dossier_partie", "factures")  # peut aussi être choisi par un bouton de l'accueil
+        partie = st.segmented_control(
+            "Partie", ["factures", "tva", "ventes", "fiche", "envoi"], key="dossier_partie",
+            format_func={"factures": ":material/receipt_long: Factures du mois", "tva": ":material/percent: TVA des achats",
+                         "ventes": ":material/trending_up: Ventes Isanet", "fiche": f":material/domain: Coordonnées de {nom}",
+                         "envoi": ":material/outbox: Contrôle et envoi"}.get) or "factures"
 
     def clients_modifies(message: str) -> None:
         get_clients.clear()
@@ -2742,7 +2757,7 @@ if page == "dossier":
         ss["dossier_version"] += 1
         ss.pop("fiche_modif", None)
         ss["client_ouvert"] = (nom, id_final)
-        ss["vers_clients"] = True  # le choix de la page se change avant l'affichage des boutons
+        aller("clients", clients_vers="clients")
         clients_modifies(f"Fiche de {client} créée"
                          + (f", et retirée des coordonnées de {nom}." if deplacer else "."))
 
@@ -3329,7 +3344,7 @@ if page == "dossier":
                                             key="cp_continuer", help="Envoyer ce même message à d'autres contacts."):
             remplir(brouillon(), etape=2, genre=ouverte["Type"], mode="texte", message=ouverte["Message"], objet=ouverte["Objet"],
                     exp=ouverte["Expéditeur"], mentions={}, choisis=set())
-            ss["vers_campagnes"] = True
+            ss["clients_vers"] = "nouvelle"
             st.rerun()
 
         section("Noter une réponse")
@@ -3443,7 +3458,7 @@ if page == "dossier":
         if choisi := next((p for p in liste_p if p["Id"] == ouvert), None):
             fenetre_prospect(choisi)
 
-    def vue_campagnes() -> None:
+    def vue_campagnes(vue: str) -> None:
         try:
             toutes_c, envois_c = get_clients(classeur, v_d)
             camps = cp.de(get_campagnes(classeur, v_d), nom)
@@ -3452,11 +3467,6 @@ if page == "dossier":
             return
         liste_c = cl.de(toutes_c, nom, fiches_e, isa.contacts(ventes_e))
         liste_p = cl.prospects_de(toutes_c, nom)
-        ss.setdefault("cp_vue", "nouvelle")
-        vue = st.segmented_control("Campagnes", ["nouvelle", "resultats", "prospects"], key="cp_vue", required=True, width="stretch",
-                                   label_visibility="collapsed", format_func={
-                                       "nouvelle": ":material/edit_square: Nouvelle", "resultats": ":material/bar_chart: Résultats",
-                                       "prospects": f":material/person_search: Prospects ({len(liste_p)})"}.get)
         if vue == "resultats":
             vue_resultats(envois_c, camps)
         elif vue == "prospects":
@@ -3512,7 +3522,7 @@ if page == "dossier":
                                  "Envoyé le": st.column_config.DatetimeColumn(format="DD/MM/YYYY HH:mm")})
             return
         if liste and st.button("Envoyer une newsletter", icon=":material/campaign:", width="stretch", key="nl_ouvrir"):
-            ss["vers_campagnes"] = True
+            ss["clients_vers"] = "nouvelle"
             st.rerun()
         if st.button("Ajouter un client", type="primary", icon=":material/person_add:", width="stretch", key="cl_ajouter"):
             fenetre_client(None, liste)
@@ -4041,8 +4051,8 @@ if page == "dossier":
     elif partie == "clients":
         vue_clients()
 
-    elif partie == "campagnes":
-        vue_campagnes()
+    elif page == "clients":
+        vue_campagnes(partie)
 
     elif not (C.DRIVE_URL and C.DRIVE_JETON):
         drive_non_relie()
