@@ -8,43 +8,83 @@ import json
 from datetime import date
 
 import config
+import modele_mail as mm
 from sheets import MOIS
 
 NB = 3
-# (mois où l'idée est proposée, titre, pourquoi, objet, message) ; les plus liées à la saison d'abord
-MODELES: list[tuple[tuple[int, ...], str, str, str, str]] = [
-    ((12, 1), "Vœux de début d'année", "Un mot simple pour remercier vos clients.", "Nos meilleurs vœux",
-     "Bonjour,\n\nToute l'équipe de {nom} vous souhaite une très belle année.\n\nMerci pour votre confiance. Cette année, nous "
-     "restons à vos côtés pour [vos services].\n\nVous préparez déjà vos prochains travaux ? Répondez à ce mail, nous en parlerons."),
-    ((11, 12, 1, 2), "Travaux d'hiver : la taille", "La taille se prépare pendant l'hiver.", "Vos travaux d'hiver dans les vignes",
-     "Bonjour,\n\nLa saison de la taille est là. {nom} peut mettre une équipe à votre disposition à partir du [date].\n\nPour préparer "
-     "l'intervention, il nous suffit de connaître la surface, le type de taille et les dates qui vous conviennent.\n\nRépondez à ce "
-     "mail, nous vous rappelons."),
-    ((2, 3, 4), "Préparer le printemps", "Liage et remise en état avant la pousse.", "Vos travaux de printemps",
-     "Bonjour,\n\nLe printemps approche, et avec lui le liage et l'entretien du palissage.\n\n{nom} organise ses équipes dès maintenant. "
-     "Nous avons des disponibilités [période].\n\nDites-nous ce que vous prévoyez en répondant à ce mail."),
-    ((4, 5, 6, 7), "Travaux en vert", "Ébourgeonnage, relevage et palissage demandent du monde.", "Vos travaux en vert",
-     "Bonjour,\n\nÉbourgeonnage, relevage, palissage : la vigne pousse vite et les travaux se suivent.\n\n{nom} peut renforcer vos équipes "
-     "[période]. Indiquez-nous vos parcelles et vos dates, nous vous dirons ce qui est possible.\n\nRépondez simplement à ce mail."),
-    ((6, 7, 8), "Préparer les vendanges", "Les équipes se réservent avant l'été.", "Vos équipes pour les vendanges",
-     "Bonjour,\n\nLes vendanges se préparent maintenant. {nom} constitue ses équipes et peut vous réserver [nombre] personnes.\n\nPour vous "
-     "répondre vite, nous avons besoin de la surface, des dates envisagées et du nombre de personnes souhaité.\n\nRépondez à ce mail pour "
-     "réserver."),
-    ((9, 10, 11), "Merci après les vendanges", "Remercier et recueillir un avis.", "Merci pour cette saison",
-     "Bonjour,\n\nLes vendanges se terminent. Merci d'avoir travaillé avec {nom}.\n\nVotre avis nous aide à progresser : qu'est-ce qui "
-     "s'est bien passé, et que pourrions-nous améliorer ?\n\nRépondez en une ligne à ce mail, nous lisons tout."),
-    (tuple(range(1, 13)), "Présenter vos services", "Utile pour les clients qui n'en connaissent qu'un.", "Ce que {nom} peut faire pour vous",
-     "Bonjour,\n\nVous connaissez peut-être {nom} pour une prestation. Nous proposons aussi :\n\n[premier service]\n[deuxième service]\n"
-     "[troisième service]\n\nUn besoin, une question ? Répondez à ce mail."),
-    (tuple(range(1, 13)), "Vos disponibilités", "Un mail court quand une équipe se libère.", "Une équipe disponible",
-     "Bonjour,\n\nUne équipe de {nom} est disponible [période] pour [type de travaux].\n\nSi cela peut vous aider, répondez à ce mail avec "
-     "vos dates."),
+TOUTE_L_ANNEE = tuple(range(1, 13))
+# « clients » : idée à ne pas proposer en prospection, elle remercie quelqu'un qui connaît déjà l'entreprise.
+# Les plus liées à la saison d'abord. « mois » : quand l'idée est proposée ; les autres textes vont dans le mail (modele_mail.CHAMPS).
+MODELES: list[dict] = [
+    {"mois": (12, 1), "clients": True, "idee": "Vœux de début d'année", "pourquoi": "Un mot simple pour remercier vos clients.",
+     "objet": "Nos meilleurs vœux", "titre": "Très belle année à vous et à vos équipes",
+     "message": "Bonjour,\n\nToute l'équipe de {nom} vous souhaite une très belle année.\n\nMerci pour votre confiance. "
+                "Nous restons à vos côtés pour vos prochains travaux.",
+     "inter": "Cette année, parlons de",
+     "points": [("Vos travaux", "Les chantiers que vous prévoyez et ceux qui vous préoccupent."),
+                ("Vos dates", "Plus tôt nous les connaissons, mieux nous organisons les équipes."),
+                ("Vos attentes", "Ce qui vous a convenu, et ce que nous pouvons améliorer.")],
+     "fin": "Vous préparez déjà la saison ? Écrivez-nous, nous en parlerons."},
+    {"mois": (11, 12, 1, 2), "idee": "Travaux d'hiver : la taille", "pourquoi": "La taille se prépare pendant l'hiver.",
+     "objet": "Vos travaux d'hiver dans les vignes", "titre": "La saison de la taille est là",
+     "message": "Bonjour,\n\nL'hiver est le moment de tailler. {nom} peut mettre une équipe à votre disposition à partir du [date].",
+     "inter": "Pour préparer l'intervention",
+     "points": [("La surface", "Le nombre d'hectares et les parcelles concernées."),
+                ("Le type de taille", "Votre mode de conduite et vos consignes."),
+                ("Vos dates", "La période qui vous convient pour commencer.")],
+     "fin": "Envoyez-nous ces trois informations, nous vous rappelons."},
+    {"mois": (2, 3, 4), "idee": "Préparer le printemps", "pourquoi": "Liage et remise en état avant la pousse.",
+     "objet": "Vos travaux de printemps", "titre": "Le printemps se prépare maintenant",
+     "message": "Bonjour,\n\nLe printemps approche. {nom} organise ses équipes dès maintenant, avec des disponibilités [période].",
+     "inter": "Les travaux du moment",
+     "points": [("Le liage", "Attacher les baguettes avant la reprise de la végétation."),
+                ("Le palissage", "Vérifier les fils et les piquets avant la pousse."),
+                ("La suite", "Réserver dès maintenant les équipes des travaux en vert.")],
+     "fin": "Dites-nous ce que vous prévoyez, nous vous dirons ce qui est possible."},
+    {"mois": (4, 5, 6, 7), "idee": "Travaux en vert", "pourquoi": "Ébourgeonnage, relevage et palissage demandent du monde.",
+     "objet": "Vos travaux en vert", "titre": "La vigne pousse vite, nos équipes suivent",
+     "message": "Bonjour,\n\nLes travaux en vert s'enchaînent en quelques semaines. {nom} peut renforcer vos équipes [période].",
+     "inter": "Trois étapes à prévoir",
+     "points": [("L'ébourgeonnage", "Garder les rameaux utiles et aérer la souche."),
+                ("Le relevage", "Remonter les rameaux dans les fils au bon moment."),
+                ("Le palissage", "Bien répartir la végétation avant l'été.")],
+     "fin": "Indiquez-nous vos parcelles et vos dates, nous vous répondrons."},
+    {"mois": (6, 7, 8), "idee": "Préparer les vendanges", "pourquoi": "Les équipes se réservent avant l'été.",
+     "objet": "Vos équipes pour les vendanges", "titre": "Les vendanges se préparent maintenant",
+     "message": "Bonjour,\n\n{nom} constitue ses équipes pour les vendanges et peut vous réserver [nombre] personnes.",
+     "inter": "Pour vous répondre vite",
+     "points": [("La surface", "Les hectares à vendanger et leur situation."),
+                ("Les dates", "La période que vous envisagez, même approximative."),
+                ("L'équipe", "Le nombre de personnes que vous souhaitez.")],
+     "fin": "Répondez-nous avec ces trois informations pour réserver."},
+    {"mois": (9, 10, 11), "clients": True, "idee": "Merci après les vendanges", "pourquoi": "Remercier et recueillir un avis.",
+     "objet": "Merci pour cette saison", "titre": "Merci pour cette saison",
+     "message": "Bonjour,\n\nLes vendanges se terminent. Merci d'avoir travaillé avec {nom}.",
+     "inter": "Votre avis nous aide à progresser",
+     "points": [("Ce qui a marché", "Ce que vous aimeriez retrouver l'année prochaine."),
+                ("Ce qui a manqué", "Ce que nous pouvons mieux faire."),
+                ("La suite", "Les travaux que vous prévoyez cet hiver.")],
+     "fin": "Une ligne suffit, nous lisons toutes les réponses."},
+    {"mois": TOUTE_L_ANNEE, "idee": "Présenter vos services", "pourquoi": "Utile pour ceux qui n'en connaissent qu'un.",
+     "objet": "Ce que {nom} peut faire pour vous", "titre": "Ce que nous pouvons faire pour vous",
+     "message": "Bonjour,\n\n{nom} intervient auprès des professionnels de [votre région]. Voici ce que nous proposons.",
+     "inter": "Nos services",
+     "points": [("[Premier service]", "[Une phrase sur ce service]"), ("[Deuxième service]", "[Une phrase sur le deuxième]"),
+                ("[Troisième service]", "[Une phrase sur le troisième]")],
+     "fin": "Un besoin, une question ? Écrivez-nous."},
+    {"mois": TOUTE_L_ANNEE, "idee": "Vos disponibilités", "pourquoi": "Un mail court quand une équipe se libère.",
+     "objet": "Une équipe disponible", "titre": "Une équipe disponible pour vos travaux",
+     "message": "Bonjour,\n\nUne équipe de {nom} est disponible [période] pour [type de travaux].",
+     "inter": "", "points": [], "fin": "Si cela peut vous aider, répondez-nous avec vos dates."},
 ]
 
 SYSTEME = """Tu rédiges des newsletters par e-mail pour une entreprise française de travaux viticoles, agricoles ou forestiers.
 
-- Écris en français, au vouvoiement, avec des phrases courtes et concrètes. 60 à 130 mots par message.
-- Commence par « Bonjour, ». N'écris pas de signature : elle est ajoutée ensuite.
+- Écris en français, au vouvoiement, avec des phrases courtes et concrètes.
+- Le mail est mis en page ainsi : un grand titre, le message, une rubrique de trois points, une phrase de fin, puis un bouton pour répondre.
+- « titre_mail » : le grand titre, 3 à 8 mots. « message » : 30 à 80 mots, commence par « Bonjour, », sans signature.
+- « rubrique » : le titre de la rubrique, 2 à 6 mots. « points » : exactement trois, chacun avec un titre de 1 à 4 mots et une phrase.
+- « fin » : une phrase qui invite à répondre.
 - Sépare les paragraphes par une ligne vide. Pas de Markdown, de lien, d'emoji ni de liste à puces.
 - N'affirme que ce qui est écrit dans la demande. Tout ce que tu ignores (dates, prix, chiffres, services, certifications, références,
   noms de clients) s'écrit entre crochets, par exemple [date] ou [vos services], pour que l'utilisateur le complète.
@@ -52,25 +92,31 @@ SYSTEME = """Tu rédiges des newsletters par e-mail pour une entreprise françai
 - L'objet fait moins de 60 caractères et dit ce que contient le mail.
 - Pour une prospection, le lecteur ne connaît pas l'entreprise : présente-la en une phrase et finis par une question simple."""
 
+_TEXTES = ("titre", "pourquoi", "objet", "titre_mail", "message", "rubrique", "fin")
+_POINT = {"type": "object", "additionalProperties": False, "required": ["titre", "texte"],
+          "properties": {"titre": {"type": "string"}, "texte": {"type": "string"}}}
 _SCHEMA = {"type": "object", "additionalProperties": False, "required": ["idees"], "properties": {"idees": {
-    "type": "array", "items": {"type": "object", "additionalProperties": False,
-                               "required": ["titre", "pourquoi", "objet", "message"],
-                               "properties": {c: {"type": "string"} for c in ("titre", "pourquoi", "objet", "message")}}}}}
+    "type": "array", "items": {"type": "object", "additionalProperties": False, "required": [*_TEXTES, "points"],
+                               "properties": {**{c: {"type": "string"} for c in _TEXTES}, "points": {"type": "array", "items": _POINT}}}}}}
 
 
 class ErreurIdees(Exception):
     pass
 
 
-def signer(message: str, nom: str) -> str:
-    return f"{message.strip()}\n\nCordialement,\n{nom}"
+def _idee(idee: str, pourquoi: str, objet: str, titre: str, message: str, inter: str, points: list[tuple[str, str]], fin: str) -> dict:
+    """« mail » : les textes, prêts pour modele_mail."""
+    mail = {**mm.vide(), "titre": titre, "message": message, "inter": inter, "fin": fin}
+    for i, (t, x) in enumerate(points[:3], 1):
+        mail[f"p{i}t"], mail[f"p{i}x"] = t, x
+    return {"titre": idee, "pourquoi": pourquoi, "objet": objet, "mail": mail}
 
 
-def de_saison(nom: str, jour: date, deja: list[str] = ()) -> list[dict]:
+def de_saison(nom: str, prospection: bool, jour: date, deja: list[str] = ()) -> list[dict]:
     """Trois modèles pour le mois, en laissant de côté ceux dont l'objet a déjà servi cette année."""
     faits = {o.casefold() for o in deja}
-    out = [{"titre": t, "pourquoi": p, "objet": o.format(nom=nom), "message": signer(m.format(nom=nom), nom)}
-           for mois, t, p, o, m in MODELES if jour.month in mois]
+    out = [_idee(m["idee"], m["pourquoi"], m["objet"].format(nom=nom), m["titre"], m["message"].format(nom=nom), m["inter"],
+                 m["points"], m["fin"]) for m in MODELES if jour.month in m["mois"] and not (prospection and m.get("clients"))]
     return [i for i in out if i["objet"].casefold() not in faits][:NB]
 
 
@@ -104,4 +150,5 @@ def proposer(client, nom: str, prospection: bool, sujet: str, jour: date, deja: 
     idees = [i for i in idees if i["message"].strip()][:NB]
     if not idees:
         raise ErreurIdees("L'assistant n'a rien proposé. Précisez le sujet.")
-    return [{**i, "message": signer(i["message"], nom)} for i in idees]
+    return [_idee(i["titre"], i["pourquoi"], i["objet"], i["titre_mail"], i["message"], i["rubrique"],
+                  [(p["titre"], p["texte"]) for p in i["points"]], i["fin"]) for i in idees]

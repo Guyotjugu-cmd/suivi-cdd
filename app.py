@@ -53,6 +53,7 @@ import courrier
 import newsletter as nl
 import campagnes as cp
 import idees
+import modele_mail as mm
 import tri
 import cotisations as co
 import dossier as dc
@@ -1004,6 +1005,11 @@ def get_clients(_classeur: sheets.Classeur, version: int) -> tuple[list[dict], l
 @st.cache_data(ttl=300, show_spinner="Lecture des campagnes…")
 def get_campagnes(_classeur: sheets.Classeur, version: int) -> list[dict]:
     return cp.charger(dc.Registre(_classeur.tableur))
+
+
+@st.cache_data(ttl=3600, show_spinner="Lecture du logo et de la photo…")
+def get_images_mail(_classeur: sheets.Classeur) -> dict[str, dict[str, str]]:
+    return mm.charger_images(dc.Registre(_classeur.tableur))
 
 
 def _sans_md(s: str) -> str:
@@ -2966,6 +2972,7 @@ if page in ("dossier", "clients"):
     @st.dialog("Lancer cette campagne ?")
     def fenetre_campagne(b: dict, pretes: dict[str, nl.Prete], vers: list[dict], id_c: str, existe: bool) -> None:
         genre, exp, objet, origine = b["genre"], b["exp"], b["objet"].strip(), origine_de(b)
+        a_garder = {"mail": origine, "texte": b["message"]}.get(b["mode"], "")  # relu par « Continuer l'envoi »
         mot = "prospect" if genre == cp.PROSPECTION else "client"
         st.markdown(f"**De la part de :** {html.escape(exp)}  \n**Objet :** {html.escape(objet)}  \n"
                     f"**À :** {pluriel(len(vers), mot)} de {html.escape(nom)}")
@@ -2977,7 +2984,7 @@ if page in ("dossier", "clients"):
         if not c2.button("Envoyer", type="primary", icon=":material/send:", width="stretch", key="cp_oui"):
             return
         try:  # avant le premier mail : sinon les résultats n'auraient pas de campagne où se ranger
-            cp.creer(registre, nom, id_c, genre, objet, exp, objet, existe, b["message"] if b["mode"] == "texte" else "")
+            cp.creer(registre, nom, id_c, genre, objet, exp, objet, existe, a_garder)
         except Exception as err:  # noqa: BLE001
             st.error(f"La campagne n'a pas pu être enregistrée, rien n'est parti : {err}")
             return
@@ -3015,7 +3022,7 @@ if page in ("dossier", "clients"):
             if compte["limite"]:
                 break
         n = compte["envoye"]
-        suite = ("ouvrez cette campagne dans « Résultats » et touchez « Continuer l'envoi »." if b["mode"] == "texte" else
+        suite = ("ouvrez cette campagne dans « Résultats » et touchez « Continuer l'envoi »." if a_garder else
                  "reprenez le même fichier.") + " Ceux qui l'ont déjà reçue seront écartés."
         ss["cp_bilan"] = {
             "ok": f"Campagne envoyée à {pluriel(n, mot)}. Les chiffres sont dans « Résultats »." if n else "",
@@ -3041,8 +3048,11 @@ if page in ("dossier", "clients"):
 
     def brouillon() -> dict:
         """La campagne en préparation de cette entreprise. `v` change quand ROTTA remplit les champs à votre place."""
-        return ss.setdefault(f"cp_b_{nom}", {"etape": 1, "genre": cp.NEWSLETTER, "mode": "", "message": "", "objet": "", "fichier": "",
-                                             "nom_fichier": "", "mentions": {}, "exp": nom, "choisis": set(), "v": 0})
+        b = ss.setdefault(f"cp_b_{nom}", {})
+        for c, v in {"etape": 1, "genre": cp.NEWSLETTER, "mode": "", "objet": "", "fichier": "", "nom_fichier": "", "mentions": {},
+                     "exp": nom, "choisis": set(), "v": 0, **mm.vide()}.items():
+            b.setdefault(c, v)
+        return b
 
     def champ_b(b: dict, c: str, widget, label: str, **k) -> str:
         """Champ relié au brouillon : son contenu reste d'une étape à l'autre."""
@@ -3059,11 +3069,62 @@ if page in ("dossier", "clients"):
         b["etape"] = etape
 
     def recommencer(b: dict) -> None:
-        remplir(b, etape=1, mode="", message="", objet="", fichier="", nom_fichier="", mentions={}, choisis=set())
+        remplir(b, **mm.vide(), etape=1, mode="", objet="", fichier="", nom_fichier="", mentions={}, choisis=set())
 
+    # « mode » : « mail » (mis en page par ROTTA), « fichier » (HTML), « texte » (campagnes d'avant la mise en page)
     def origine_de(b: dict) -> str:
+        """Ce qui distingue ce message d'un autre : sert à ne pas l'envoyer deux fois à la même adresse."""
+        if b["mode"] == "mail":
+            return mm.garder(b)
         return b["fichier"] if b["mode"] == "fichier" else nl.depuis_texte(
             b["message"], b["exp"] if b["genre"] == cp.NEWSLETTER else "")
+
+    def page_de(b: dict) -> str:
+        if b["mode"] != "mail":
+            return origine_de(b)
+        try:
+            images = mm.images_de(get_images_mail(classeur), b["exp"])
+        except Exception as err:  # noqa: BLE001 - jamais un mail sans son logo à cause d'une panne passagère
+            raise nl.ErreurNewsletter(f"Le logo et la photo n'ont pas pu être lus. Réessayez dans un instant. ({err})") from err
+        return mm.composer(b, b["exp"], dc.fiche_de(fiches_d, b["exp"]), images, auj)
+
+    @st.dialog("Logo et photo")
+    def fenetre_images(exp: str) -> None:
+        actuelles = mm.images_de(get_images_mail(classeur), exp)
+        st.caption(f"Ils seront gardés pour tous les prochains mails de {exp}. Vous pouvez aussi choisir une newsletter HTML : ROTTA y "
+                   "prend le logo et la photo.")
+        genres_f = ["png", "jpg", "jpeg", "heic", "heif", "webp", "html", "htm"]
+        choisis = {}
+        for role in (mm.LOGO, mm.PHOTO):
+            choisis[role] = st.file_uploader(role, type=genres_f, key=f"img_{role}_{sheets.cle(exp)}_{ss.get('img_n', 0)}")
+            if actuelles.get(role) and not choisis[role]:
+                st.image(base64.b64decode(actuelles[role].split(",", 1)[1]), width=160)
+        retirer = [role for role in (mm.LOGO, mm.PHOTO) if actuelles.get(role) and not choisis[role]
+                   and st.checkbox(f"Retirer {'le logo' if role == mm.LOGO else 'la photo'}", key=f"img_non_{role}_{ss.get('img_n', 0)}")]
+        if not st.button("Enregistrer", type="primary", icon=":material/save:", width="stretch", key="img_ok",
+                         disabled=not (retirer or any(choisis.values()))):
+            return
+        try:
+            with st.spinner("Enregistrement…"):
+                nouvelles = dict.fromkeys(retirer, "")
+                for f in choisis.values():  # la newsletter d'abord : une image choisie à part passe avant
+                    if f and f.name.lower().endswith((".html", ".htm")):
+                        nouvelles.update(mm.depuis_page(nl.lire(f.getvalue())))
+                for role, f in choisis.items():
+                    if f and not f.name.lower().endswith((".html", ".htm")):
+                        nouvelles[role] = mm.reduire(f.getvalue(), role)
+                for role, donnees in nouvelles.items():
+                    mm.enregistrer_image(registre, exp, role, donnees)
+        except (mm.ErreurImage, nl.ErreurNewsletter) as err:
+            st.error(str(err))
+            return
+        except Exception as err:  # noqa: BLE001
+            st.error(f"Enregistrement impossible : {err}")
+            return
+        finally:
+            get_images_mail.clear()
+        ss["img_n"] = ss.get("img_n", 0) + 1
+        st.rerun()
 
     def etapes(b: dict, mot: str) -> None:
         noms_e = ("Message", f"{mot.capitalize()}s", "Envoi")
@@ -3077,7 +3138,7 @@ if page in ("dossier", "clients"):
         deja = [c["Objet"] for c in camps if c["Créée le"][:4] == str(auj.year)]
         k_i = f"cp_idees_{nom}_{b['genre']}"
         section("Les idées de ROTTA")
-        propositions = ss.get(k_i) or idees.de_saison(nom, auj, deja)
+        propositions = ss.get(k_i) or idees.de_saison(nom, prospection, auj, deja)
         st.caption("Touchez une idée pour ouvrir le brouillon. Vous pourrez tout modifier." if not ss.get(k_i) else
                    "Brouillons rédigés par l'assistant. Relisez-les : vous pourrez tout modifier.")
         with st.container(border=True, key="carte_idees"):
@@ -3085,7 +3146,7 @@ if page in ("dossier", "clients"):
                 ligne_touchable(f"idee_{i}", f'<div class="quoi"><p class="fort">{html.escape(p["titre"])}</p>'
                                 f'<p class="fin">{html.escape(p["pourquoi"])}</p></div><i class="fleche"></i>',
                                 f"Utiliser l'idée {p['titre']}", on_click=remplir, args=(b,),
-                                kwargs={"mode": "texte", "message": p["message"], "objet": p["objet"], "mentions": {}})
+                                kwargs={**p["mail"], "mode": "mail", "objet": p["objet"], "mentions": {}})
         if C.ANTHROPIC_API_KEY:
             sujet = st.text_input("Un sujet en tête ? (facultatif)", key=f"cp_sujet_{nom}", max_chars=300,
                                   placeholder="Ex. : deux équipes libres en février pour la taille")
@@ -3102,7 +3163,7 @@ if page in ("dossier", "clients"):
                        "jamais.")
         section("Ou partir de votre message")
         st.button("Écrire moi-même", icon=":material/edit:", width="stretch", key="cp_ecrire", on_click=remplir, args=(b,),
-                  kwargs={"mode": "texte", "message": idees.signer("Bonjour,\n\n", nom), "objet": "", "mentions": {}})
+                  kwargs={**mm.vide(), "mode": "mail", "message": "Bonjour,\n\n", "objet": "", "mentions": {}})
         fic = st.file_uploader("Utiliser un fichier HTML", type=["html", "htm"], key=f"cp_fichier_{nom}_{b['v']}")
         if fic:
             try:
@@ -3115,33 +3176,71 @@ if page in ("dossier", "clients"):
 
     def preparer_mail(b: dict, liste_p: list[dict]) -> dict[str, nl.Prete]:
         """Le mail final, un par provenance des adresses. Lève ErreurNewsletter s'il reste quelque chose à compléter."""
-        page_n = nl.completer(origine_de(b), b["mentions"])
+        page_n = nl.completer(page_de(b), b["mentions"])
         sources = sorted({p["Origine"] for p in liste_p}) if b["genre"] == cp.PROSPECTION else []
         return {s: nl.preparer(page_n, b["exp"], f"Message professionnel. Votre adresse vient de : {s}." if s else "")
                 for s in sources or [""]}
 
+    def champs_mail(b: dict) -> None:
+        """Les textes d'un mail mis en page, dans l'ordre où ils y apparaissent."""
+        champ_b(b, "titre", st.text_input, "Grand titre", max_chars=120)
+        champ_b(b, "message", st.text_area, "Message", height=200, max_chars=4000)
+        with st.expander("Les trois points", icon=":material/view_column:", expanded=any("[" in b[f"p{i}t"] for i in (1, 2, 3))):
+            st.caption("Laissez vide ce que vous ne voulez pas dans le mail.")
+            champ_b(b, "inter", st.text_input, "Titre de la rubrique", max_chars=120)
+            for i in (1, 2, 3):
+                champ_b(b, f"p{i}t", st.text_input, f"Point {i}", max_chars=60)
+                champ_b(b, f"p{i}x", st.text_area, f"Texte du point {i}", height=80, max_chars=300)
+        champ_b(b, "fin", st.text_area, "Phrase de fin", height=80, max_chars=600)
+        champ_b(b, "bouton", st.text_input, "Texte du bouton", max_chars=50, help="Il ouvre une réponse à l'adresse e-mail des "
+                "coordonnées de l'entreprise. Vide : pas de bouton.")
+
     def etape_message(b: dict, liste_p: list[dict], mot: str) -> None:
-        if b["mode"] == "fichier":
-            st.markdown(f"**Fichier :** {html.escape(b['nom_fichier'])}")
-        champ_b(b, "objet", st.text_input, "Objet du mail", max_chars=200)
-        if b["mode"] == "texte":
-            champ_b(b, "message", st.text_area, "Message", height=320, max_chars=8000)
         if b["exp"] not in noms:
             b["exp"] = nom
-        champ_b(b, "exp", st.selectbox, "Envoyer au nom de", options=noms)
-        if not nl.parle_de(b["fichier"] if b["mode"] == "fichier" else b["message"], b["exp"]):
+        # iPad et ordinateur : les textes à gauche, le mail à droite. iPhone : le mail sous les textes.
+        g, d_ = st.columns([1, 1], gap="medium") if b["mode"] == "mail" else (st.container(), st.container())
+        with g:
+            if b["mode"] == "fichier":
+                st.markdown(f"**Fichier :** {html.escape(b['nom_fichier'])}")
+            champ_b(b, "exp", st.selectbox, "Envoyer au nom de", options=noms)
+            champ_b(b, "objet", st.text_input, "Objet du mail", max_chars=200)
+            if b["mode"] == "mail":
+                champs_mail(b)
+            elif b["mode"] == "texte":
+                champ_b(b, "message", st.text_area, "Message", height=320, max_chars=8000)
+        if b["mode"] == "mail":  # le nom de l'expéditeur est déjà en haut et en bas du mail
+            dit = " ".join([b["objet"], *(b[c] for c in mm.CHAMPS)])
+            if autres := [n for n in noms if n != b["exp"] and nl.parle_de(dit, n)]:
+                st.warning(f"Le message cite {', '.join(autres)} alors qu'il part au nom de {b['exp']}.")
+        elif not nl.parle_de(b["fichier"] if b["mode"] == "fichier" else b["message"], b["exp"]):
             st.warning(f"Le message ne cite pas {b['exp']}. Vérifiez qu'il est bien au bon nom.")
-        origine = origine_de(b)
-        manque = nl.a_completer(origine)
-        if manque and b["mode"] == "texte":
-            st.info("Remplacez dans le message : " + ", ".join(manque), icon=":material/edit:")
+        try:
+            page = page_de(b)
+        except nl.ErreurNewsletter as err:
+            st.error(str(err))
+            return
+        manque = nl.a_completer(page)
+        if manque and b["mode"] != "fichier":
+            g.info("Remplacez dans vos textes : " + ", ".join(manque), icon=":material/edit:")
         elif manque:
             for i, m in enumerate(manque):
                 k_m = f"cpb_m{i}_{nom}_{b['v']}"
                 ss.setdefault(k_m, b["mentions"].get(m, ""))
                 b["mentions"][m] = st.text_input(f"À compléter : {m.strip('[]')}", key=k_m)
-        with st.expander("Voir le mail", icon=":material/visibility:", expanded=b["mode"] == "fichier"):
-            st.iframe(nl.apercu(nl.completer(origine, b["mentions"])), height=600 if b["mode"] == "fichier" else 420)
+        with d_:
+            if b["mode"] == "mail":
+                st.markdown("**Votre mail**")
+                if st.button("Logo et photo", icon=":material/image:", width="stretch", key="cp_images"):
+                    fenetre_images(b["exp"])
+                fiche_x = dc.fiche_de(fiches_d, b["exp"])
+                if vides := [c.lower() for c in ("Adresse", "Téléphone", "E-mail") if not fiche_x[c]]:
+                    st.caption(f"En bas du mail, il manque : {', '.join(vides)}. À remplir dans Classeur › Dossier comptable › "
+                               f"Coordonnées de {b['exp']}.")
+                st.iframe(nl.apercu(page), height=760)
+            else:
+                with st.expander("Voir le mail", icon=":material/visibility:", expanded=b["mode"] == "fichier"):
+                    st.iframe(nl.apercu(nl.completer(page, b["mentions"])), height=600 if b["mode"] == "fichier" else 420)
         pret = bool(b["objet"].strip() and (b["mode"] == "fichier" or b["message"].strip()))
         try:
             preparer_mail(b, liste_p)
@@ -3342,7 +3441,9 @@ if page in ("dossier", "clients"):
 
         if ouverte["Message"] and st.button("Continuer l'envoi", icon=":material/forward_to_inbox:", width="stretch",
                                             key="cp_continuer", help="Envoyer ce même message à d'autres contacts."):
-            remplir(brouillon(), etape=2, genre=ouverte["Type"], mode="texte", message=ouverte["Message"], objet=ouverte["Objet"],
+            textes = mm.relire(ouverte["Message"])
+            remplir(brouillon(), **({**mm.vide(), "message": ouverte["Message"]} if textes is None else textes),
+                    etape=2, genre=ouverte["Type"], mode="texte" if textes is None else "mail", objet=ouverte["Objet"],
                     exp=ouverte["Expéditeur"], mentions={}, choisis=set())
             ss["clients_vers"] = "nouvelle"
             st.rerun()
