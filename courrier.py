@@ -6,6 +6,7 @@ seulement envoyer : il ne lit pas la boîte mail, et ROTTA ne connaît jamais le
 from __future__ import annotations
 
 import base64
+import hashlib
 
 import requests
 
@@ -44,6 +45,11 @@ def envoyer(url: str, jeton: str, a: str, objet: str, message: str, pieces: list
         "objet": " ".join(objet.split()), "message": message,
         "pieces": [{"nom": n, "type": t or "application/octet-stream", "donnees": base64.b64encode(c).decode()}
                    for n, t, c in pieces]})
+
+
+def reference(ref: str, a: str) -> str:
+    """Référence du mail d'un destinataire : la même à chaque nouvel essai du même envoi."""
+    return hashlib.sha256(f"{ref}|{a.lower()}".encode()).hexdigest()[:24]
 
 
 def envoyer_newsletter(url: str, jeton: str, expediteur: str, objet: str, prete, clients: list[tuple[str, str]]) -> dict[str, dict]:
