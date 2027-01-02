@@ -4667,6 +4667,61 @@ def panne_cotisations(err: Exception) -> None:
     st.info(f"Partagez le Google Sheet (bouton Partager, rôle Éditeur) avec : {compte}")
 
 
+def saisie_indemnites(annee: int, mois: int, lignes: list[ik.Ligne]) -> None:
+    """Chevaux fiscaux, électrique et km du mois choisi, à remplir ; les montants viennent du Google Sheet."""
+    nom_mois = sheets.MOIS[mois - 1]
+    col_km = f"Km {nom_mois}"
+    st.caption(f"Touchez deux fois une case pour écrire : les chevaux fiscaux (case P.6 de la carte grise) et les km "
+               f"professionnels de {nom_mois}. Enregistrez avant de changer de mois ou d'entreprise.")
+    avant = pd.DataFrame({"Salarié": [x.nom for x in lignes],
+                          "CV": pd.Series([x.cv for x in lignes], dtype=float),
+                          col_km: pd.Series([x.km[mois - 1] or None for x in lignes], dtype=float),
+                          "Électrique": [x.electrique for x in lignes],
+                          "À verser": pd.Series([x.indemnites[mois - 1] for x in lignes], dtype=float),
+                          "Km année": [x.km_annee for x in lignes],
+                          "Indemnité année": pd.Series([x.total for x in lignes], dtype=float)})
+    calcule = "Calculé par le Google Sheet après l'enregistrement"
+    apres = st.data_editor(
+        avant, key=f"ik_tab_{annee}_{mois}_{nom}_{ss.get('ik_n', 0)}", hide_index=True, num_rows="fixed", width="stretch",
+        height=35 * (len(lignes) + 1) + 3, disabled=["Salarié", "À verser", "Km année", "Indemnité année"],
+        column_config={
+            "Salarié": st.column_config.TextColumn("Salarié", pinned=True),
+            "CV": st.column_config.NumberColumn("CV", format="%d", min_value=1, max_value=99, step=1, help="Chevaux fiscaux"),
+            col_km: st.column_config.NumberColumn(col_km, format="%g", min_value=0),
+            "Électrique": st.column_config.CheckboxColumn("Électrique", help="Voiture 100 % électrique : + 20 %"),
+            "Km année": st.column_config.NumberColumn("Km année", format="localized", help=calcule),
+            **{k: st.column_config.NumberColumn(k, format="euro", help=calcule) for k in ("À verser", "Indemnité année")}})
+    saisies, n_cases = [], 0
+    for i, x in enumerate(lignes):
+        cv, km, elec = apres.iloc[i]["CV"], apres.iloc[i][col_km], bool(apres.iloc[i]["Électrique"])
+        cv, km = (None if pd.isna(v) else int(v) if float(v).is_integer() else float(v) for v in (cv, km))
+        v = {}
+        if cv != x.cv:
+            v["Chevaux fiscaux"] = cv
+        if (km or 0) != x.km[mois - 1]:
+            v[f"Km {ik.MOIS[mois - 1]}"] = km
+        if elec != x.electrique:
+            v["Électrique"] = "Oui" if elec else "Non"
+        if v:
+            saisies.append((x, v))
+            n_cases += len(v)
+    if st.button(f"Enregistrer {pluriel(n_cases, 'case')}" if n_cases else "Enregistrer", icon=":material/save:",
+                 type="primary", width="stretch", disabled=not n_cases, key="ik_enr"):
+        try:
+            with st.spinner("Enregistrement dans le Google Sheet…"):
+                n_ok, refus = ik.Indemnites(get_cotisations(C.COTISATIONS_SHEET)).enregistrer(annee, saisies)
+        except Exception as err:  # noqa: BLE001
+            st.error(f"Enregistrement impossible : {err}")
+        else:
+            if n_ok:
+                ss["ik_ok"] = f"{pluriel(n_ok, 'case')} enregistrée{'s' if n_ok > 1 else ''}. Indemnités recalculées."
+            if refus:
+                ss["ik_refus"] = refus
+            ss["ik_n"] = ss.get("ik_n", 0) + 1
+            get_indemnites.clear()
+            st.rerun()
+
+
 def vue_indemnites() -> None:
     """Indemnités kilométriques : tableau de l'année lu dans le Google Sheet, pour l'entreprise et le mois choisis."""
     annee, mois = PERIODES.get(onglet) or (auj.year, auj.month)
@@ -4678,6 +4733,8 @@ def vue_indemnites() -> None:
         return
     if msg := ss.pop("ik_ok", None):
         st.success(msg, icon=":material/check_circle:")
+    if refus_k := ss.pop("ik_refus", None):
+        st.warning("Pas enregistré : " + " ; ".join(refus_k) + ". Vérifiez ces lignes, puis recommencez.")
     lignes = ik.de_entreprise(t_k, nom) if t_k else []
     noms_mois = [" ".join(str(x).split()) for x in table.salaries[C.COL_NOM]]
     reste = ik.absents(t_k, noms_mois, nom)
@@ -4689,30 +4746,19 @@ def vue_indemnites() -> None:
         c_k[2].metric(f"Km {annee}", f"{sum(x.km_annee for x in lignes):,.0f} km".replace(",", " "), border=True)
         for x in lignes:
             if x.souci:
-                carte("attention", "À compléter dans le Google Sheet",
+                carte("attention", "À compléter",
                       f"{x.nom} : {x.souci} (ligne {x.ligne}). Ses km ne sont pas dans les indemnités.")
+        if lignes:
+            section(f"Chevaux fiscaux et km · {nom}")
+            saisie_indemnites(annee, mois, lignes)
+        else:
+            carte("info", "Aucun salarié", f"Le tableau {annee} n'a pas encore de salarié de {nom}. Ajoutez-les ci-dessous.")
         if any(x.km_annee for x in lignes):
-            section(f"Salariés · {nom}")
-            st.dataframe(
-                pd.DataFrame([{"Salarié": x.nom, "CV": x.cv, "Électrique": "Oui" if x.electrique else "",
-                               "Km du mois": x.km[mois - 1], "À verser": x.indemnites[mois - 1],
-                               "Km année": x.km_annee, "Indemnité année": x.total}
-                              for x in sorted(lignes, key=lambda x: -(x.total or 0)) if x.km_annee]),
-                hide_index=True, width="stretch",
-                column_config={"CV": st.column_config.NumberColumn("CV", format="%g", help="Chevaux fiscaux"),
-                               **{k: st.column_config.NumberColumn(k, format="localized") for k in ("Km du mois", "Km année")},
-                               **{k: st.column_config.NumberColumn(k, format="euro")
-                                  for k in ("À verser", "Indemnité année")}})
             section(f"Indemnités par mois · {annee}")
             st.bar_chart(pd.DataFrame({"Mois": [m.capitalize() for m in MOIS_COURTS],
                                        "Indemnités": [sum(x.indemnites[m] or 0 for x in lignes) for m in range(12)]}),
                          x="Mois", y="Indemnités", color=COULEURS_GRAPHE[0], sort=False, x_label="", y_label="€",
                          height=260)
-        elif lignes:
-            carte("info", "Aucun km saisi", f"{pluriel(len(lignes), 'salarié')} dans le tableau {annee} pour {nom}. Dans le "
-                  "Google Sheet, remplissez les chevaux fiscaux et les km du mois, puis appuyez ici sur « Actualiser ».")
-        else:
-            carte("info", "Aucun salarié", f"Le tableau {annee} n'a pas encore de salarié de {nom}. Ajoutez-les ci-dessous.")
 
     if t_k is None or reste:
         with st.container(border=True, key="ik_ajout"):
@@ -4736,7 +4782,7 @@ def vue_indemnites() -> None:
                     st.error(f"Écriture impossible : {err}")
                 else:
                     ss["ik_ok"] = ((f"Tableau {annee} créé. " if t_k is None else "Salariés ajoutés. ")
-                                   + "Remplissez maintenant les chevaux fiscaux et les km dans le Google Sheet.")
+                                   + "Remplissez maintenant les chevaux fiscaux et les km ci-dessous.")
                     get_indemnites.clear()  # mémoire partagée par toutes les sessions
                     st.rerun()
 

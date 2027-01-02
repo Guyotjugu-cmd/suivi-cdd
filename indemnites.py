@@ -235,6 +235,7 @@ class Tableau:
     fin: int = L_DEBUT - 1  # dernière ligne de la page
     col_nom: int = NOM
     col_ent: int = ENT
+    colonnes: dict[str, int] = field(default_factory=dict)  # titre normalisé -> colonne
     deplacee: bool = False  # des colonnes ont été déplacées dans le Google Sheet
 
 
@@ -256,7 +257,7 @@ def analyser(annee: int, feuille: int, grille: dict[tuple[int, int], Cellule], f
     def val(r: int, titre: str) -> Any:
         return grille.get((r, col[norm(titre)]), Cellule()).valeur
 
-    t = Tableau(annee, feuille, fin=derniere, col_nom=col["salarie"], col_ent=col["entreprise"],
+    t = Tableau(annee, feuille, fin=derniere, col_nom=col["salarie"], col_ent=col["entreprise"], colonnes=col,
                 deplacee=any(col[norm(x)] != c for c, x in enumerate(titres()[:TAUX_1])))
     for r in range(entete + 1, derniere + 1):
         km = [_num(val(r, f"Km {m}")) for m in MOIS]
@@ -292,14 +293,42 @@ class Indemnites:
 
     def lire(self, annee: int) -> Tableau | None:
         """Le tableau de l'année, ou None s'il n'est pas encore créé."""
+        return self._lire(annee)[0]
+
+    def _lire(self, annee: int) -> tuple[Tableau | None, dict[tuple[int, int], Cellule]]:
         ws = self._pages().get(page_tableau(annee))
         if ws is None:
-            return None
+            return None, {}
         rep = self._sh.fetch_sheet_metadata(params={
             "ranges": f"'{ws.title}'", "includeGridData": "true",
             "fields": "sheets(data(startRow,startColumn,rowData(values(formattedValue,effectiveValue,userEnteredValue))))"})
         feuilles = rep.get("sheets", [])
-        return analyser(annee, ws.id, grille_depuis_api(feuilles[0]) if feuilles else {}, ws.row_count)
+        grille = grille_depuis_api(feuilles[0]) if feuilles else {}
+        return analyser(annee, ws.id, grille, ws.row_count), grille
+
+    def enregistrer(self, annee: int, saisies: list[tuple[Ligne, dict[str, Any]]]) -> tuple[int, list[str]]:
+        """Écrit les cases saisies ({titre de colonne: valeur}, None = vider la case). La page est relue juste avant :
+        une ligne qui n'est plus celle du salarié, ou une case devenue formule, n'est pas touchée.
+        Renvoie le nombre de cases écrites et les refus."""
+        t, grille = self._lire(annee)
+        if t is None:
+            raise ValueError(f"La page « {page_tableau(annee)} » n'existe plus.")
+        actuelles = {x.ligne: x for x in t.lignes}
+        requetes, refus = [], []
+        for x, valeurs in saisies:
+            a = actuelles.get(x.ligne)
+            if a is None or (norm(a.nom), norm(a.entreprise)) != (norm(x.nom), norm(x.entreprise)):
+                refus.append(f"{x.nom} (sa ligne a bougé dans le Google Sheet)")
+                continue
+            for titre, v in valeurs.items():
+                c = t.colonnes[norm(titre)]
+                if grille.get((x.ligne, c), Cellule()).formule is not None:
+                    refus.append(f"{x.nom}, {titre} (la case contient une formule)")
+                else:
+                    requetes.append(_valeurs(t.feuille, x.ligne, [[v]], c, True))
+        if requetes:
+            self._sh.batch_update({"requests": requetes})
+        return len(requetes), refus
 
     def creer(self, annee: int, salaries: list[tuple[str, str]]) -> None:
         """Crée les deux pages d'un seul coup : tout est écrit, ou rien. Une page qui existe n'est jamais touchée."""
