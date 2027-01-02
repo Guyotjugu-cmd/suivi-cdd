@@ -40,6 +40,7 @@ def _recharger_si_mis_a_jour() -> None:
 _recharger_si_mis_a_jour()
 
 import accueil as acc
+import actualites as actu
 import agent_ia
 import animations
 import drive
@@ -137,6 +138,15 @@ st.markdown(
     .rang .droite .fort { font-weight: 700; color: var(--texte); }
     .rang .fleche { width: 9px; height: 9px; border: solid #97979D; border-width: 2px 2px 0 0; transform: rotate(45deg);
         margin-right: 5px; flex: none; }
+    .actu { display: block; padding: 0.75rem 0; border-bottom: 1px solid var(--trait); text-decoration: none !important; }
+    .actu:last-child { border-bottom: 0; }
+    .actu span { display: block; line-height: 1.35; }
+    .actu .fort { font-weight: 500; font-size: 1.05rem; color: var(--nuit); overflow-wrap: anywhere; }
+    .actu .fin { margin-top: 0.15rem; color: var(--gris); font-size: 0.94rem; }
+    .actu:hover .fort { text-decoration: underline; }
+    .actu:active { background: rgba(23, 42, 73, 0.08); }
+    .actu:focus-visible { outline: 3px solid var(--bleu); outline-offset: 2px; border-radius: 8px; }
+    .st-key-carte_actus [data-testid="stButtonGroup"] button { min-height: 44px; }
     .jauge { height: 6px; border-radius: 3px; background: #E9E8EC; margin-top: 0.5rem; max-width: 170px; overflow: hidden; }
     .jauge i { display: block; height: 100%; background: var(--or); }
     .etapes { display: flex; gap: 0.5rem; list-style: none; margin: 0.2rem 0 0.6rem !important; padding: 0 !important; }
@@ -371,6 +381,14 @@ def prechauffer() -> threading.Thread:
 
 if config.SHEET and (config.GOOGLE_INFO is not None or Path(config.CREDENTIALS_FILE).exists()):
     prechauffer()
+
+
+@st.cache_resource(show_spinner=False)
+def get_actualites() -> actu.Actualites:
+    return actu.Actualites()
+
+
+get_actualites().rafraichir()  # en arrière-plan, au plus une fois toutes les 3 heures
 
 # « Rester connecté sur cet appareil » : jeton signé gardé dans un cookie du navigateur.
 # La clé dépend du mot de passe : changer APP_PASSWORD déconnecte tous les appareils.
@@ -1118,6 +1136,52 @@ def ligne_touchable(cle_: str, contenu: str, libelle: str, **bouton) -> None:
         st.button(libelle, key=f"aller_{cle_}", width="stretch", **bouton)
 
 
+NB_ACTUS = 5
+
+
+def bloc_actualites() -> None:
+    """Carte « Actualités ». Un fragment : changer de thème ou attendre les sites ne relance pas la page."""
+    a = get_actualites()
+
+    @st.fragment(run_every=2.0 if a.en_cours else None)
+    def carte_actus(attendait: bool) -> None:
+        if attendait and not a.en_cours:
+            st.rerun()  # lecture finie : la page se redessine et arrête de vérifier
+        titre_carte("Actualités du Grand Est")
+        if a.articles is None:
+            if a.en_cours:
+                st.markdown('<div class="attente"></div>' * 3, unsafe_allow_html=True)
+                return
+            st.markdown('<p class="texte">Les sites d\'actualités ne répondent pas pour le moment.</p>',
+                        unsafe_allow_html=True)
+            if st.button("Réessayer", key="relire_actus", icon=":material/refresh:"):
+                a.rafraichir(force=True)
+                st.rerun()
+            return
+        theme = st.pills("Thème des actualités", actu.THEMES, key="actus_theme", label_visibility="collapsed")
+        choisis = [x for x in a.articles if not theme or theme in x["themes"]]
+
+        def lignes(articles: list[dict]) -> None:
+            st.markdown("".join(
+                f'<a class="actu" href="{html.escape(x["lien"])}" target="_blank" rel="noopener noreferrer">'
+                f'<span class="fort">{html.escape(x["titre"])}</span><span class="fin">{html.escape(x["source"])}, '
+                f'{x["date"].day}{"er" if x["date"].day == 1 else ""} {sheets.MOIS[x["date"].month - 1]}</span></a>'
+                for x in articles), unsafe_allow_html=True)
+
+        if choisis:
+            lignes(choisis[:NB_ACTUS])
+        else:
+            st.markdown('<p class="texte">Aucune actualité récente sur ce thème.</p>', unsafe_allow_html=True)
+        if len(choisis) > NB_ACTUS:
+            with st.expander(f"Voir la suite ({len(choisis) - NB_ACTUS})"):
+                lignes(choisis[NB_ACTUS:])
+        if a.muets and not a.en_cours:
+            st.caption("Sans réponse à la dernière lecture : " + ", ".join(a.muets) + ".")
+
+    with st.container(border=True, key="carte_actus"):
+        carte_actus(a.en_cours)
+
+
 if page == "accueil":
     with st.container(key="tete"):
         g_t, d_t = st.columns([1, 1], vertical_alignment="center")
@@ -1175,6 +1239,8 @@ if page == "accueil":
                     f'<p class="fort">{ind.fmt_eur(k["estimation"], 0)}</p>'
                     f'<p class="fin">{faits_e} BS sur {n_e}, {ind.fmt_nb(k["heures"], 0)} h</p></div>',
                     f"Ouvrir {t.nom}", on_click=aller, args=("dash",), kwargs={"entreprise": t.nom})
+
+    bloc_actualites()
 
     with st.expander("Comparer les mois", icon=":material/calendar_month:"):
         lignes_m = []
