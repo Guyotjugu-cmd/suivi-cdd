@@ -56,6 +56,7 @@ import idees
 import modele_mail as mm
 import tri
 import cotisations as co
+import indemnites as ik
 import dossier as dc
 import isanet as isa
 import lecture as lec
@@ -222,6 +223,7 @@ st.markdown(
     [data-testid="stDataFrame"] { border-radius: 8px; overflow: hidden; }
     [class*="st-key-choix_vue_"] { margin-bottom: 0.4rem; }
     [class*="st-key-choix_vue_"] button { min-height: 46px; }
+    .st-key-cotis_choix button { min-height: 44px; }
     [class*="st-key-choix_vue_"] button p { font-weight: 700; }
 
     /* Streamlit Cloud pose son logo et un rond en bas à droite (environ 47 px de haut), par-dessus l'application :
@@ -4642,6 +4644,124 @@ def get_simulation(cible: str, version: int) -> tuple[str, dict]:
     return onglet, c._grille(onglet)
 
 
+@st.cache_data(ttl=300, show_spinner="Lecture des indemnités kilométriques…")
+def get_indemnites(cible: str, annee: int) -> ik.Tableau | None:
+    return ik.Indemnites(get_cotisations(cible)).lire(annee)
+
+
+def panne_cotisations(err: Exception) -> None:
+    """Explique pourquoi le Google Sheet des cotisations n'a pas pu être lu."""
+    compte = (C.GOOGLE_INFO or {}).get("client_email", "le compte de service")
+    texte = str(err)
+    if type(err).__name__ == "SpreadsheetNotFound" or not texte.strip():
+        st.error("Le Google Sheet des cotisations est introuvable : il n'est pas encore partagé avec "
+                 "l'application, ou l'adresse dans les Secrets n'est pas la bonne.")
+    elif "not supported for this document" in texte or "FAILED_PRECONDITION" in texte:
+        st.error("Ce fichier est un fichier Excel (.xlsx) : l'application ne peut pas le lire. Ouvrez-le, puis "
+                 "Fichier → Enregistrer au format Google Sheets, partagez la copie et mettez son adresse "
+                 "dans les Secrets.")
+    elif "PERMISSION_DENIED" in texte or "403" in texte:
+        st.error("Accès refusé : le Google Sheet n'est pas partagé avec l'application en tant qu'Éditeur.")
+    else:
+        st.error(f"Lecture impossible : {type(err).__name__} {texte}")
+    st.info(f"Partagez le Google Sheet (bouton Partager, rôle Éditeur) avec : {compte}")
+
+
+def vue_indemnites() -> None:
+    """Indemnités kilométriques : tableau de l'année lu dans le Google Sheet, pour l'entreprise et le mois choisis."""
+    annee, mois = PERIODES.get(onglet) or (auj.year, auj.month)
+    barre_contexte()
+    try:
+        t_k = get_indemnites(C.COTISATIONS_SHEET, annee)
+    except Exception as err:  # noqa: BLE001
+        panne_cotisations(err)
+        return
+    if msg := ss.pop("ik_ok", None):
+        st.success(msg, icon=":material/check_circle:")
+    lignes = ik.de_entreprise(t_k, nom) if t_k else []
+    noms_mois = [" ".join(str(x).split()) for x in table.salaries[C.COL_NOM]]
+    reste = ik.absents(t_k, noms_mois, nom)
+
+    if t_k is not None:
+        c_k = st.columns(3)
+        c_k[0].metric(f"À verser {MOIS_COURTS[mois - 1].lower()}", euros(sum(x.indemnites[mois - 1] or 0 for x in lignes)), border=True)
+        c_k[1].metric(f"Indemnités {annee}", euros(sum(x.total or 0 for x in lignes)), border=True)
+        c_k[2].metric(f"Km {annee}", f"{sum(x.km_annee for x in lignes):,.0f} km".replace(",", " "), border=True)
+        for x in lignes:
+            if x.souci:
+                carte("attention", "À compléter dans le Google Sheet",
+                      f"{x.nom} : {x.souci} (ligne {x.ligne}). Ses km ne sont pas dans les indemnités.")
+        if any(x.km_annee for x in lignes):
+            section(f"Salariés · {nom}")
+            st.dataframe(
+                pd.DataFrame([{"Salarié": x.nom, "CV": x.cv, "Électrique": "Oui" if x.electrique else "",
+                               "Km du mois": x.km[mois - 1], "À verser": x.indemnites[mois - 1],
+                               "Km année": x.km_annee, "Indemnité année": x.total}
+                              for x in sorted(lignes, key=lambda x: -(x.total or 0)) if x.km_annee]),
+                hide_index=True, width="stretch",
+                column_config={"CV": st.column_config.NumberColumn("CV", format="%g", help="Chevaux fiscaux"),
+                               **{k: st.column_config.NumberColumn(k, format="localized") for k in ("Km du mois", "Km année")},
+                               **{k: st.column_config.NumberColumn(k, format="euro")
+                                  for k in ("À verser", "Indemnité année")}})
+            section(f"Indemnités par mois · {annee}")
+            st.bar_chart(pd.DataFrame({"Mois": [m.capitalize() for m in MOIS_COURTS],
+                                       "Indemnités": [sum(x.indemnites[m] or 0 for x in lignes) for m in range(12)]}),
+                         x="Mois", y="Indemnités", color=COULEURS_GRAPHE[0], sort=False, x_label="", y_label="€",
+                         height=260)
+        elif lignes:
+            carte("info", "Aucun km saisi", f"{pluriel(len(lignes), 'salarié')} dans le tableau {annee} pour {nom}. Dans le "
+                  "Google Sheet, remplissez les chevaux fiscaux et les km du mois, puis appuyez ici sur « Actualiser ».")
+        else:
+            carte("info", "Aucun salarié", f"Le tableau {annee} n'a pas encore de salarié de {nom}. Ajoutez-les ci-dessous.")
+
+    if t_k is None or reste:
+        with st.container(border=True, key="ik_ajout"):
+            st.markdown(f"**Créer le tableau {annee}**" if t_k is None else "**Ajouter des salariés au tableau**")
+            if t_k is None:
+                st.caption(f"Deux pages seront ajoutées au Google Sheet des cotisations : « {ik.page_tableau(annee)} », à "
+                           f"remplir, et « {ik.page_bareme(annee)} », avec les taux. Vos autres pages ne changent pas.")
+            choisis = st.multiselect(f"Salariés de {nom} qui utilisent leur voiture", reste, placeholder="Choisir",
+                                     key=f"ik_noms_{annee}_{nom}_{onglet}")
+            if st.button(f"Créer le tableau {annee}" if t_k is None else "Ajouter au tableau", type="primary",
+                         icon=":material/add:", width="stretch", disabled=t_k is not None and not choisis, key="ik_ecrire"):
+                couples = [(n, nom) for n in choisis]
+                try:
+                    with st.spinner("Écriture dans le Google Sheet…"):
+                        ind = ik.Indemnites(get_cotisations(C.COTISATIONS_SHEET))
+                        if t_k is None:
+                            ind.creer(annee, couples)
+                        else:
+                            ind.ajouter(annee, couples)
+                except Exception as err:  # noqa: BLE001
+                    st.error(f"Écriture impossible : {err}")
+                else:
+                    ss["ik_ok"] = ((f"Tableau {annee} créé. " if t_k is None else "Salariés ajoutés. ")
+                                   + "Remplissez maintenant les chevaux fiscaux et les km dans le Google Sheet.")
+                    get_indemnites.clear()  # mémoire partagée par toutes les sessions
+                    st.rerun()
+
+    a1k, a2k = st.columns(2)
+    if a1k.button("Actualiser", icon=":material/refresh:", width="stretch", key="ik_actu"):
+        get_indemnites.clear()
+        st.rerun()
+    a2k.link_button("Ouvrir le Google Sheet", get_cotisations(C.COTISATIONS_SHEET).url
+                    + (f"#gid={t_k.feuille}" if t_k else ""), icon=":material/open_in_new:", width="stretch")
+    st.caption(f"Le barème porte sur les km de toute l'année : quand un salarié change de tranche, le mois est "
+               "régularisé automatiquement. Les taux se corrigent dans la page "
+               f"« {ik.page_bareme(annee)} ». L'exonération de cotisations est à confirmer avec le cabinet.")
+
+
+if page == "cotis" and C.COTISATIONS_SHEET:
+    ss.setdefault("cotis_partie", "sim")
+    entete("Cotisations", AUJOURDHUI)
+    partie = st.segmented_control("Partie des cotisations", ["sim", "ik"], default=ss["cotis_partie"], key="cotis_choix",
+                                  format_func={"sim": "Simulation", "ik": "Indemnités km"}.get,
+                                  label_visibility="collapsed", width="stretch") or ss["cotis_partie"]
+    ss["cotis_partie"] = partie
+    if partie == "ik":
+        vue_indemnites()
+        st.stop()
+
 if page == "cotis":
     ss.setdefault("cotis_version", 0)
     ss.setdefault("cotis_vides", co.LIGNES_VIDES)
@@ -4661,24 +4781,11 @@ if page == "cotis":
         onglet_c, grille_c = get_simulation(C.COTISATIONS_SHEET, ss["cotis_version"])
         sim = co.analyser(onglet_c, grille_c, ss["cotis_vides"])
     except Exception as err:  # noqa: BLE001
-        entete("Cotisations", AUJOURDHUI)
-        compte = (C.GOOGLE_INFO or {}).get("client_email", "le compte de service")
-        texte = str(err)
-        if type(err).__name__ == "SpreadsheetNotFound" or not texte.strip():
-            st.error("Le Google Sheet des cotisations est introuvable : il n'est pas encore partagé avec "
-                     "l'application, ou l'adresse dans les Secrets n'est pas la bonne.")
-        elif "not supported for this document" in texte or "FAILED_PRECONDITION" in texte:
-            st.error("Ce fichier est un fichier Excel (.xlsx) : l'application ne peut pas le lire. Ouvrez-le, puis "
-                     "Fichier → Enregistrer au format Google Sheets, partagez la copie et mettez son adresse "
-                     "dans les Secrets.")
-        elif "PERMISSION_DENIED" in texte or "403" in texte:
-            st.error("Accès refusé : le Google Sheet n'est pas partagé avec l'application en tant qu'Éditeur.")
-        else:
-            st.error(f"Lecture impossible : {type(err).__name__} {texte}")
-        st.info(f"Partagez le Google Sheet (bouton Partager, rôle Éditeur) avec : {compte}")
+        panne_cotisations(err)
         st.stop()
 
-    entete("Cotisations", sim.titre or AUJOURDHUI)
+    if sim.titre:
+        section(sim.titre)
     barre_contexte()
     st.caption("Page « Simulation » du Google Sheet des cotisations. Vous pouvez saisir uniquement les cases "
                "sans formule ; les résultats sont recalculés par le Google Sheet après l'enregistrement. "
