@@ -20,7 +20,7 @@ import requests
 VIGNE, FORET, AGRICOLE, AIDES = "Vigne", "Forêt", "Agricole", "Aides"
 THEMES = [VIGNE, FORET, AGRICOLE, AIDES]
 
-# theme : rubrique d'un article dont le titre ne dit rien (None = article écarté).
+# theme : rubrique donnée à tous les articles du site (None = d'après les mots du titre, sinon article écarté).
 # regional : tout le site parle du Grand Est ; sinon on ne garde que les articles qui citent la région.
 SOURCES = [
     {"nom": "DRAAF Grand Est", "url": "https://draaf.grand-est.agriculture.gouv.fr/spip.php?page=backend-actu",
@@ -43,7 +43,7 @@ MOTS = {
 }
 REGION = (r"grand[ -]est|champagne|champenois|alsac|lorrain|ardenn|marn|aub(e|ois)\b|moselle|meus|meurthe|vosg|rhin\b"
           r"|strasbourg|reims|epernay|colmar|troyes|nancy|metz")
-HORS_SUJET = r"^recrut|libraire|^offre d'emploi"
+HORS_SUJET = r"^recrut|libraire|^offre d(e|')"
 
 JOURS_MAX = 60
 DUREE = 3 * 3600  # une relecture toutes les 3 heures au plus
@@ -97,11 +97,10 @@ def lire_flux(contenu: bytes, source: dict) -> list[dict]:
         if _trouve(HORS_SUJET, t) or not (source["regional"] or _trouve(REGION, tout)):
             continue
         themes = [x for x in THEMES if _trouve(MOTS[x], tout)]
-        metier = [x for x in themes if x != AIDES]
-        if not metier:
-            if not source["theme"]:
-                continue
+        if source["theme"] and source["theme"] not in themes:
             themes.insert(0, source["theme"])
+        if not set(themes) - {AIDES}:
+            continue
         out.append({"titre": titre, "lien": lien, "date": jour, "source": source["nom"], "themes": themes})
     return out
 
