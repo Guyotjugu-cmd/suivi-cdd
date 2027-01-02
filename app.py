@@ -334,6 +334,20 @@ def get_ventes(_classeur: sheets.Classeur, version: int) -> tuple:
     return isa.charger(dc.Registre(_classeur.tableur))
 
 
+@st.cache_data(ttl=300, show_spinner="Lecture du dossier comptable…")
+def get_dossier(_classeur: sheets.Classeur, version: int) -> tuple[dict, dict]:
+    reg = dc.Registre(_classeur.tableur)
+    return reg.fiches(), reg.factures()
+
+
+def relire_dossier() -> None:
+    """Après un enregistrement : oublie les ventes, fiches et factures lues avant. La mémoire est partagée entre toutes
+    les sessions, mais chacune compte ses versions depuis 0 : changer de version ne suffit pas à relire le Sheet."""
+    get_ventes.clear()
+    get_dossier.clear()
+    st.session_state["dossier_version"] = st.session_state.get("dossier_version", 0) + 1
+
+
 @st.cache_resource(ttl=300, show_spinner=False)
 def prechauffer() -> threading.Thread:
     """Lit le Google Sheet en arrière-plan dès l'ouverture, y compris pendant l'écran de connexion : la première page
@@ -946,7 +960,7 @@ def suivi_taches() -> None:
             else:
                 st.session_state.setdefault("erreurs_taches", []).append(x["message"])
         if any(x.get("maj_dossier") for _, x in finies):
-            st.session_state["dossier_version"] = st.session_state.get("dossier_version", 0) + 1
+            relire_dossier()
         if finies and not attente:
             st.rerun()  # toute la page se met à jour (listes, compteurs) et le suivi s'arrête
 
@@ -1054,12 +1068,6 @@ def _jour_fr(s: str) -> str:
 def donnees_mois(tabs: dict) -> pd.DataFrame:
     morceaux = [t.df.assign(Tableau=t.nom) for t in tabs.values()]
     return pd.concat(morceaux, ignore_index=True) if morceaux else pd.DataFrame(columns=[C.COL_NOM, "_ligne"])
-
-
-@st.cache_data(ttl=300, show_spinner="Lecture du dossier comptable…")
-def get_dossier(_classeur: sheets.Classeur, version: int) -> tuple[dict, dict]:
-    reg = dc.Registre(_classeur.tableur)
-    return reg.fiches(), reg.factures()
 
 
 def carte(genre: str, tag: str, texte_: str) -> None:
@@ -1187,7 +1195,7 @@ if page == "accueil":
                        help="Ajoute son tableau vide dans le mois affiché."):
             fenetre_nouvelle_entreprise(tables, onglets, onglet)
         if a[1].button("Actualiser", icon=":material/refresh:", width="stretch"):
-            ss["dossier_version"] = ss.get("dossier_version", 0) + 1
+            relire_dossier()
             actualiser()
         a[2].link_button("Google Sheet", classeur.url, icon=":material/open_in_new:", width="stretch")
         if config.APP_PASSWORD and a[3].button("Se déconnecter", icon=":material/logout:", width="stretch",
@@ -2151,8 +2159,10 @@ if page == "docs" and vue_docs == "dossier":
         st.caption("Google Drive n'est pas relié : les données seront importées, mais les fichiers ne seront pas rangés.")
 
     # --- dépôt depuis l'appareil
+    # « isa_attente » : exports déposés mais pas encore enregistrés, gardés si on change de page entre-temps
     fichiers_i = st.file_uploader(f"Ajouter des fichiers d'Isanet pour {nom}", type=["xlsx", "csv", "pdf"],
                                   key=f"isa_{nom}_{ss['isa_n']}", accept_multiple_files=True,
+                                  on_change=lambda: ss.pop("isa_attente", None),
                                   help="Exports Excel ou CSV (factures avec toutes les pages, devis, contacts) : lus par "
                                        "ROTTA. Factures en PDF : rangées dans le dossier, sans lecture des montants.")
     deposes, pdf_i, lus_i = [], [], []  # à lire puis ranger ; à ranger seulement ; (nom, contenu, référence)
@@ -2164,6 +2174,11 @@ if page == "docs" and vue_docs == "dossier":
             st.error(str(err))
             continue
         (pdf_i if ext_i == "pdf" else deposes).append((x.name, contenu))
+    choisis_ici = bool(deposes)  # visibles dans le cadre de dépôt, où une croix les retire
+    if deposes:
+        ss["isa_attente"] = (nom, deposes)
+    elif not fichiers_i and ss.get("isa_attente") and ss["isa_attente"][0] == nom:
+        deposes = ss["isa_attente"][1]
     if deposes:
         lus_i = [(n_, c_, drive.empreinte(c_)) for n_, c_ in deposes]
     elif ss.get("isa_drive") and ss["isa_drive"][0] == nom:
@@ -2185,11 +2200,16 @@ if page == "docs" and vue_docs == "dossier":
             st.error(str(err))
             st.caption("Fichier(s) lu(s) : " + ", ".join(n_ for n_, *_ in lus_i))
             imp = None
-        if not deposes and st.button("Annuler cette lecture", icon=":material/close:", type="tertiary", key="isa_annuler"):
+        if not choisis_ici and st.button("Annuler cette lecture", icon=":material/close:", type="tertiary", key="isa_annuler"):
             ss.pop("isa_drive", None)
+            ss.pop("isa_attente", None)
             st.rerun()
         if imp:
             k_i = isa.indicateurs(imp["ventes"])
+            st.warning(f"Rien n'est encore enregistré. Vérifiez les chiffres, puis appuyez sur « Enregistrer pour {nom} » "
+                       "plus bas.", icon=":material/save:")
+            if not choisis_ici:
+                st.caption("Fichier(s) lu(s) : " + ", ".join(n_ for n_, *_ in lus_i))
             st.markdown(f"**À vérifier avant d'enregistrer pour {html.escape(nom)}**")
             if imp["ventes"]:
                 c = st.columns(3)
@@ -2248,9 +2268,10 @@ if page == "docs" and vue_docs == "dossier":
                 except Exception as err:  # noqa: BLE001
                     st.error(f"Enregistrement impossible : {err}")
                 else:
-                    ss["dossier_version"] += 1
+                    relire_dossier()
                     ss["isa_n"] += 1
                     ss.pop("isa_drive", None)
+                    ss.pop("isa_attente", None)
                     if relie:
                         envoyer_isanet(deposes + pdf_i)
                     ss["dossier_ok"] = f"Import de {nom} enregistré : " + ", ".join(
@@ -2295,7 +2316,7 @@ if page == "docs" and vue_docs == "dossier":
                 except Exception as err:  # noqa: BLE001
                     st.error(f"Suppression impossible : {err}")
                 else:
-                    ss["dossier_version"] += 1
+                    relire_dossier()
                     ss["dossier_ok"] = f"Import Isanet de {nom} retiré."
                     st.rerun()
 
@@ -2782,8 +2803,7 @@ if page in ("dossier", "clients"):
         except Exception as err:  # noqa: BLE001
             st.error(f"Tout n'a pas pu être enregistré : {err}. Rien n'est perdu, vérifiez les deux pages.")
             return
-        get_dossier.clear()
-        ss["dossier_version"] += 1
+        relire_dossier()
         ss.pop("fiche_modif", None)
         ss["client_ouvert"] = (nom, id_final)
         aller("clients", clients_vers="clients")
@@ -3790,7 +3810,7 @@ if page in ("dossier", "clients"):
                 else:
                     for f in gardees:
                         lues.pop(f["Id"], None)
-                    ss["dossier_version"] += 1
+                    relire_dossier()
                     ss["dossier_ok"] = f"TVA enregistrée pour {pluriel(len(gardees), 'facture')}."
                     st.rerun()
             if b2.button("Relire ces documents", icon=":material/refresh:", width="stretch", key="tva_relire"):
@@ -3836,7 +3856,7 @@ if page in ("dossier", "clients"):
                     except Exception as err:  # noqa: BLE001
                         st.error(f"Enregistrement impossible : {err}")
                     else:
-                        ss["dossier_version"] += 1
+                        relire_dossier()
                         ss["dossier_ok"] = "Choix enregistrés."
                         st.rerun()
         carte("info", "Estimation, pas une déclaration",
@@ -3895,7 +3915,7 @@ if page in ("dossier", "clients"):
             except Exception as err:  # noqa: BLE001
                 st.error(f"Enregistrement impossible : {err}")
             else:
-                ss["dossier_version"] += 1
+                relire_dossier()
                 ss["dossier_ok"] = f"Fiche de {nom} enregistrée."
                 st.rerun()
         if doute := dc.siret_douteux(fiche_d["SIRET"]):
@@ -3913,8 +3933,14 @@ if page in ("dossier", "clients"):
         g.caption(" · ".join(x for x in (f"Dernier import : {il_y_a(dernier_i)}" if dernier_i else "",
                                          f"{pluriel(nb_neufs, 'fichier')} à importer sur le Drive" if nb_neufs else "") if x)
                   or "Les chiffres viennent des exports d'Isanet.")
-        d_.button("Importer un export Isanet", icon=":material/upload_file:", width="stretch", key="isa_vers_docs",
-                  type="primary" if nb_neufs or not (ventes_e or devis_e or fiches_e) else "secondary",
+        en_attente = next((x[1] for x in (ss.get("isa_attente"), ss.get("isa_drive")) if x and x[0] == nom), [])
+        if en_attente:
+            st.warning(f"{pluriel(len(en_attente), 'export')} lu{'s' if len(en_attente) > 1 else ''} mais pas encore "
+                       f"enregistré{'s' if len(en_attente) > 1 else ''} pour {nom} : les tableaux ne changent qu'après "
+                       "« Enregistrer ».", icon=":material/save:")
+        d_.button("Vérifier et enregistrer l'export" if en_attente else "Importer un export Isanet",
+                  icon=":material/upload_file:", width="stretch", key="isa_vers_docs",
+                  type="primary" if en_attente or nb_neufs or not (ventes_e or devis_e or fiches_e) else "secondary",
                   on_click=aller, args=("docs",), kwargs={"choix_vue_docs": "dossier"})
 
         EUR_V = lambda *cols: {x: st.column_config.NumberColumn(x, format="euro") for x in cols}  # noqa: E731
@@ -4268,7 +4294,7 @@ if page in ("dossier", "clients"):
                     except Exception as err:  # noqa: BLE001
                         st.error(f"Enregistrement impossible : {err}")
                     else:
-                        ss["dossier_version"] += 1
+                        relire_dossier()
                         ss["dossier_ok"] = f"Enregistré : {pluriel(len(a_ecrire), 'facture')}."
                         st.rerun()
 
